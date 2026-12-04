@@ -67,8 +67,8 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
 </header>
 
 <style>
-#stage{position:relative;padding:10px;display:flex;align-items:center;justify-content:center;background:#070809;border-bottom:1px solid var(--line)}
-#mirror{width:100%;aspect-ratio:42/24;max-height:62vh;touch-action:none;display:block;border-radius:10px;background:#050506}
+#stage{position:relative;padding:10px;display:flex;flex-direction:column;gap:10px;align-items:stretch;justify-content:center;background:#070809;border-bottom:1px solid var(--line)}
+#mirror{width:100%;aspect-ratio:42/24;max-height:50vh;object-fit:contain;touch-action:none;display:block;border-radius:10px;background:#050506}
 @media (min-width:1100px){#stage{border-bottom:0;border-right:1px solid var(--line)}#mirror{max-height:none}}
 #hint{position:absolute;left:50%;top:16px;transform:translateX(-50%);font-size:13px;color:#fff;background:rgba(0,0,0,.7);padding:6px 12px;border-radius:99px;pointer-events:none;transition:opacity .4s;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis}
 #hint.gone{opacity:0}
@@ -76,6 +76,37 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
 <section id="stage">
   <canvas id="mirror" aria-label="Miroir de la surface Erae, jouable au doigt"></canvas>
   <div id="hint">Jeu au doigt actif aussi sur l'écran du Fold</div>
+  <style>
+  #loop{display:flex;flex-direction:column;gap:8px}
+  #loop .row{margin:0}
+  #lp-bar{position:relative;height:10px;border-radius:5px;background:#16181b;overflow:hidden;border:1px solid var(--line)}
+  #lp-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ink);opacity:.8}
+  #lp-bar b{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
+  #lp-tracks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  .trk{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px}
+  .trk button{padding:0 8px;min-width:0}
+  .trk .main{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .trk[data-s=rec] .main,.trk[data-s=armed] .main{background:#ff2a2a;color:#200;border-color:#ff2a2a}
+  .trk[data-s=armed] .main{animation:blink .5s steps(2) infinite}
+  .trk[data-s=play] .main{background:#00e070;color:#002210;border-color:#00e070}
+  .trk[data-s=overdub] .main{background:#ffa000;color:#221500;border-color:#ffa000}
+  .trk[data-m=true] .main{background:transparent;color:var(--ink)}
+  @keyframes blink{50%{opacity:.35}}
+  #lp-bpm{width:84px;text-align:center}
+  @media (max-width:600px){#lp-tracks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  </style>
+  <div id="loop" aria-label="Looper">
+    <div class="row">
+      <button id="lp-play">Lecture</button>
+      <button id="lp-minus" aria-label="Tempo moins un">−</button><input id="lp-bpm" type="number" inputmode="numeric" min="30" max="300" aria-label="Tempo en BPM"><button id="lp-plus" aria-label="Tempo plus un">+</button>
+      <span class="note">BPM</span>
+      <select id="lp-bars" aria-label="Longueur des boucles" style="width:auto"><option value="1">1 mesure</option><option value="2">2 mesures</option><option value="4">4 mesures</option><option value="8">8 mesures</option></select>
+      <label class="c"><input type="checkbox" id="lp-metro"> Métronome</label>
+      <label class="c"><input type="checkbox" id="lp-ctl"> Boucler XY et faders</label>
+    </div>
+    <div id="lp-bar"><i></i></div>
+    <div id="lp-tracks"></div>
+  </div>
 </section>
 
 <style>
@@ -116,7 +147,7 @@ label.c{display:flex;gap:10px;align-items:center;min-height:44px}
   <section class="tab on" id="t-play" role="tabpanel">
     <div class="row">
       <button data-add="pad">+ Pad</button><button data-add="fader">+ Fader</button>
-      <button data-add="xy">+ XY</button><button data-add="mpe_keys">+ Clavier</button>
+      <button data-add="xy">+ XY</button><button data-add="mpe_keys">+ Clavier</button><button data-add="loop">+ Boucle</button>
     </div>
     <div id="warn" class="warn"></div>
     <div id="wlist"></div>
@@ -445,6 +476,7 @@ const Core = (() => {
     info() { return `${noteName(this.note)} (${this.note}) ch${this.ch}` + (this.lastVel ? `  vel ${this.lastVel}` : ""); }
     active() { return this.f.size > 0; }
     render(cv) {
+      if (this.flash) { cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.85)); return; }
       if (this.f.size) cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.6 + 0.4 * c01(this.level * 1.5)));
       else idle(cv, this.x, this.y, this.w, this.h, this.color);
     }
@@ -590,7 +622,145 @@ const Core = (() => {
     }
   }
 
-  const REGISTRY = { pad: Pad, fader: Fader, xy: XY, mpe_keys: Keys };
+
+  // ---------------------------------------------------------------- looper (enregistre le MIDI joue, en temps musical)
+  const LOOP_POOL = [11, 12, 13, 14, 15, 16];        // canaux de relecture des voix MPE, pour ne pas croiser le jeu en direct
+  class Looper {
+    constructor(opts = {}) {
+      this.bpm = opts.bpm ?? 120; this.bars = opts.bars ?? 2; this.loopControls = !!opts.loopControls;
+      this.running = false; this.beat0 = 0; this.t0 = 0; this.lastBeat = 0; this.onBeat = null; this.lastTick = -1;
+      this.tracks = Array.from({ length: opts.tracks ?? 4 }, () => this.blank());
+      this.poolUsed = new Set();
+    }
+    blank() { return { state: "empty", events: [], muted: false, chMap: new Map(), sounding: new Map(), held: new Map(), recFrom: 0, recTo: 0 }; }
+    get beats() { return this.bars * 4; }
+    beat(now) { return this.running ? this.beat0 + (now - this.t0) * this.bpm / 60 : this.beat0; }
+    pos(now) { const b = this.beat(now); return ((b % this.beats) + this.beats) % this.beats; }
+    setBpm(bpm, now) { this.beat0 = this.beat(now); this.t0 = now; this.bpm = Math.max(30, Math.min(300, bpm)); }
+    setBars(n) { if (this.tracks.every(tr => tr.state === "empty")) this.bars = n; return this.bars === n; }
+    start(now) { if (this.running) return; this.running = true; this.t0 = now; this.beat0 = 0; this.lastBeat = 0; this.lastTick = -1; }
+    stop(now) {
+      let o = []; for (const tr of this.tracks) { o = o.concat(this.silence(tr)); if (tr.state === "rec" || tr.state === "overdub") this.closeRec(tr, now); if (tr.state === "armed") tr.state = "empty"; }
+      this.running = false; this.beat0 = 0; return o;
+    }
+    // --- enregistrement de ce qui est joue en direct
+    wants(m) {
+      const st = m[0] & 0xF0, ch = (m[0] & 15) + 1;
+      if (ch === 1 && st === 0xB0) return this.loopControls;      // XY / faders seulement si demande
+      return st !== 0xB0 || ![100, 101, 6, 38].includes(m[1]);   // jamais les RPN
+    }
+    record(m, now) {
+      if (!this.running || !this.wants(m)) return;
+      const b = this.beat(now);
+      for (const tr of this.tracks) {
+        if (tr.state !== "rec" && tr.state !== "overdub") continue;
+        if (tr.state === "rec" && b < tr.recFrom) continue;
+        const st = m[0] & 0xF0, key = (m[0] & 15) + ":" + m[1];
+        if (st === 0x90) tr.held.set(key, m);
+        if (st === 0x80) tr.held.delete(key);
+        tr.events.push({ p: ((b % this.beats) + this.beats) % this.beats, m: m.slice(), at: b });
+      }
+    }
+    closeRec(tr, now) {                                    // notes encore tenues : on les referme juste avant la fin
+      const p = this.pos(now) || this.beats;
+      for (const m of tr.held.values()) tr.events.push({ p: Math.max(0, p - 1e-4), m: [0x80 | (m[0] & 15), m[1], 0] });
+      tr.held.clear(); tr.events.sort((a, b) => a.p - b.p);
+      tr.state = tr.events.length ? "play" : "empty";
+    }
+    // --- commandes d'une piste
+    press(i, now) {
+      const tr = this.tracks[i]; let o = [];
+      switch (tr.state) {
+        case "empty":
+          if (!this.running) { this.start(now); tr.state = "rec"; tr.recFrom = 0; tr.recTo = this.beats; }
+          else { const bar = Math.ceil(this.beat(now) / 4 - 1e-6) * 4; tr.state = "armed"; tr.recFrom = bar; tr.recTo = bar + this.beats; }
+          break;
+        case "armed": tr.state = "empty"; break;
+        case "rec": this.closeRec(tr, now); break;
+        case "play": tr.state = "overdub"; break;
+        case "overdub": this.closeRec(tr, now); break;
+      }
+      return o;
+    }
+    mute(i) { const tr = this.tracks[i]; tr.muted = !tr.muted; return tr.muted ? this.silence(tr) : []; }
+    clear(i) {
+      const o = this.silence(this.tracks[i]); this.tracks[i] = this.blank();
+      if (this.tracks.every(x => x.state === "empty")) { this.running = false; this.beat0 = 0; }
+      return o;
+    }
+    silence(tr) {
+      const o = [...tr.sounding.values()].map(([ch, n]) => [0x80 | (ch - 1), n, 0]);
+      tr.sounding.clear(); for (const c of tr.chMap.values()) this.poolUsed.delete(c); tr.chMap.clear(); return o;
+    }
+    remap(tr, m) {                                         // voix MPE (canaux 2-9) relues sur 11-16
+      const ch = (m[0] & 15) + 1;
+      if (ch < 2 || ch > 9) return m;
+      let c = tr.chMap.get(ch);
+      if (!c) {
+        c = LOOP_POOL.find(x => !this.poolUsed.has(x)) ?? LOOP_POOL[(Math.random() * LOOP_POOL.length) | 0];
+        this.poolUsed.add(c); tr.chMap.set(ch, c);
+      }
+      const out = [(m[0] & 0xF0) | (c - 1), ...m.slice(1)];
+      if ((m[0] & 0xF0) === 0x80) { tr.chMap.delete(ch); this.poolUsed.delete(c); }
+      return out;
+    }
+    // --- relecture, appelee toutes les ~2 ms
+    tick(now) {
+      if (!this.running) return [];
+      const b = this.beat(now); let o = [];
+      const prev = this.lastTick < 0 ? b - 1e-9 : this.lastTick; this.lastTick = b;
+      if (this.onBeat && Math.floor(b) !== Math.floor(prev)) this.onBeat(Math.floor(b) % this.beats, Math.floor(b) % 4 === 0);
+      for (const tr of this.tracks) {
+        if (tr.state === "armed" && b >= tr.recFrom) tr.state = "rec";
+        if (tr.state === "rec" && b >= tr.recTo) this.closeRec(tr, now);
+        if ((tr.state !== "play" && tr.state !== "overdub") || tr.muted || !tr.events.length) continue;
+        const L = this.beats, p0 = ((prev % L) + L) % L, p1 = ((b % L) + L) % L;
+        const inWin = p => (p0 <= p1 ? p > p0 && p <= p1 : p > p0 || p <= p1);
+        for (const ev of tr.events) {
+          if (!inWin(ev.p)) continue;
+          if (ev.at !== undefined && b - ev.at < L - 1e-6) continue;   // tout juste joue en direct : pas de doublon
+          const m = this.remap(tr, ev.m), st = m[0] & 0xF0;
+          if (st === 0x90) tr.sounding.set((m[0] & 15) + ":" + m[1], [(m[0] & 15) + 1, m[1]]);
+          if (st === 0x80) tr.sounding.delete((m[0] & 15) + ":" + m[1]);
+          o.push(m);
+        }
+      }
+      return o;
+    }
+    state() { return this.tracks.map(tr => ({ state: tr.state, muted: tr.muted, n: tr.events.length })); }
+  }
+
+  class LoopButton extends Widget {                  // bouton de piste du looper, posé sur la surface
+    constructor(s) { super(s); this.track = (s.track ?? 1) - 1; this.t0 = 0; this.engine = null; this.last = ""; }
+    touch(ev, now) {
+      const lp = this.engine && this.engine.looper; if (!lp) return [];
+      if (ev.action === CLICK) { this.t0 = now; return []; }
+      if (ev.action !== RELEASE) return [];
+      const held = now - this.t0; this.dirty = true;
+      if (held >= 1.2) return lp.clear(this.track);
+      if (held >= 0.5) return lp.mute(this.track);
+      return lp.press(this.track, now);
+    }
+    tick(now) {
+      const lp = this.engine && this.engine.looper; if (!lp) return [];
+      const tr = lp.tracks[this.track], blink = Math.floor(now * 4) % 2, k = tr.state + tr.muted + (tr.state === "armed" ? blink : "");
+      if (k !== this.last) { this.last = k; this.dirty = true; }
+      return [];
+    }
+    info() { const lp = this.engine && this.engine.looper; if (!lp) return ""; const tr = lp.tracks[this.track]; return `boucle ${this.track + 1} : ${LOOP_STATE[tr.state]}${tr.muted ? " (muette)" : ""}`; }
+    active() { const lp = this.engine && this.engine.looper; return !!lp && lp.tracks[this.track].state !== "empty"; }
+    render(cv) {
+      const lp = this.engine && this.engine.looper, tr = lp ? lp.tracks[this.track] : { state: "empty" };
+      const col = { empty: [255, 255, 255], armed: [255, 30, 30], rec: [255, 30, 30], play: [0, 255, 120], overdub: [255, 160, 0] }[tr.state];
+      if (tr.state === "empty") outline(cv, this.x, this.y, this.w, this.h, dim(col, 0.6));
+      else if (tr.state === "armed") { if (this.last.endsWith("1")) cv.fill(this.x, this.y, this.w, this.h, col); else outline(cv, this.x, this.y, this.w, this.h, col); }
+      else if (tr.muted) outline(cv, this.x, this.y, this.w, this.h, col);
+      else cv.fill(this.x, this.y, this.w, this.h, col);
+    }
+  }
+  const LOOP_STATE = { empty: "vide", armed: "attend la mesure", rec: "enregistre", play: "joue", overdub: "superpose" };
+
+  const REGISTRY = { pad: Pad, fader: Fader, xy: XY, mpe_keys: Keys, loop: LoopButton };
   function build(spec) {
     const C = REGISTRY[spec.type];
     if (!C) throw new Error(`type de widget inconnu : ${spec.type}`);
@@ -645,6 +815,7 @@ const Core = (() => {
       const widgets = specs.map(build);            // valide avant de remplacer
       if (this.widgets && !silent) this.panic();
       this.specs = specs; this.widgets = widgets; this.capture = new Map();
+      for (const w of widgets) w.engine = this;
       this.canvas = new Canvas(...this.size);
       if (silent) return;
       let init = []; for (const w of this.widgets) init = init.concat(w.init());
@@ -667,10 +838,28 @@ const Core = (() => {
       const w = this.capture.get(ev.finger); if (!w) return;
       const m = w.touch(ev, now);
       if (ev.action === RELEASE) this.capture.delete(ev.finger);
-      this.emit(m);
+      if (w instanceof LoopButton) this.emitLoop(m, now); else this.emit(m, now);
     }
-    emit(msgs) { for (const m of msgs) { this.out.push(m); if (this.onMidi) this.onMidi(m); } }
-    tick(now) { let o = []; for (const w of this.widgets) o = o.concat(w.tick(now)); this.emit(o); this.out.flush(now); }
+    emit(msgs, now) {
+      for (const m of msgs) {
+        this.out.push(m); if (this.onMidi) this.onMidi(m);
+        if (this.looper && now !== undefined) this.looper.record(m, now);
+      }
+    }
+    emitLoop(msgs, now) {                         // relecture : pas re-enregistree, fait clignoter les pads
+      for (const m of msgs) {
+        this.out.push(m); if (this.onMidi) this.onMidi(m);
+        if ((m[0] & 0xF0) === 0x90) for (const w of this.widgets)
+          if (w instanceof Pad && w.note === m[1] && w.ch === (m[0] & 15) + 1) { w.flash = now + 0.12; w.dirty = true; }
+      }
+    }
+    tick(now) {
+      let o = []; for (const w of this.widgets) o = o.concat(w.tick(now));
+      this.emit(o, now);
+      for (const w of this.widgets) if (w.flash && now > w.flash) { w.flash = 0; w.dirty = true; }
+      if (this.looper) this.emitLoop(this.looper.tick(now), now);
+      this.out.flush(now);
+    }
     render() {
       for (const w of this.widgets) if (w.dirty) { w.render(this.canvas); w.dirty = false; }
       const r = this.canvas.popDirty();
@@ -714,12 +903,16 @@ const Core = (() => {
       { type: "pad", label: "drone", x: 18, y: 0, w: 5, h: 5, note: 45, channel: 10, color: "#7a3cff", pressure: "cc", pressure_cc: 29 },
       { type: "mpe_keys", label: "clavier", x: 24, y: 0, w: 18, h: 12, root: 40, cell_w: 3, cell_h: 4, row_interval: 5,
         mode: "mpe", channels: [2, 9], bend_range: 48, color: "#ff3c50", root_color: "#3c6cff" },
+      { type: "loop", label: "boucle 1", track: 1, x: 40, y: 21, w: 2, h: 2 },
+      { type: "loop", label: "boucle 2", track: 2, x: 40, y: 18, w: 2, h: 2 },
+      { type: "loop", label: "boucle 3", track: 3, x: 40, y: 15, w: 2, h: 2 },
+      { type: "loop", label: "boucle 4", track: 4, x: 40, y: 12, w: 2, h: 2 },
     ],
   };
 
   return {
     HEADER, SW, SH, DEFAULT_PREFIX, CLICK, SLIDE, RELEASE, bitize7, unbitize7, checksum, P, frame, hex, parse, encodeFinger,
-    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT,
+    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE,
   };
 })();
 if (typeof module !== "undefined") module.exports = Core;
@@ -866,6 +1059,12 @@ const Synth = (() => {
       for (const d of this.drums.values()) if (d.off) d.off(0.05); this.drums.clear();
     }
 
+    click(accent) {                                    // metronome : hors chaine de saturation
+      if (!this.on || !this.ctx) return;
+      const ctx = this.ctx, t = ctx.currentTime + 0.002, o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = accent ? 1760 : 1175; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(accent ? 0.35 : 0.2, t + 0.001);
+      g.gain.setTargetAtTime(0, t + 0.001, 0.012); o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.08);
+    }
     // ------------------------------------------------------------ batterie
     env(gainNode, t, peak, decay, attack = 0.001) {
       gainNode.gain.setValueAtTime(0, t); gainNode.gain.linearRampToValueAtTime(peak, t + attack);
@@ -1016,14 +1215,19 @@ let current = Store.get("ef.current", Core.DEFAULT_LAYOUT.name);
 if (!layouts[current]) current = Object.keys(layouts)[0];
 // palette v2 : couleurs plus vives pour l'exemple fourni
 // palette v3 : couleurs franches qui passent bien sur la peau de l'Erae (exemple fourni uniquement)
+if (Store.get("ef.palette", 1) < 4 && layouts[Core.DEFAULT_LAYOUT.name]) {      // v4 : boutons de boucle
+  const ws = layouts[Core.DEFAULT_LAYOUT.name].widgets;
+  if (!ws.some(w => w.type === "loop")) for (const d of Core.DEFAULT_LAYOUT.widgets) if (d.type === "loop") ws.push(clone(d));
+  if (Store.get("ef.palette", 1) >= 3) { Store.set("ef.layouts", layouts); Store.set("ef.palette", 4); }
+}
 if (Store.get("ef.palette", 1) < 3 && layouts[Core.DEFAULT_LAYOUT.name]) {
   const ref = Object.fromEntries(Core.DEFAULT_LAYOUT.widgets.map(w => [w.label, w]));
   for (const w of layouts[Core.DEFAULT_LAYOUT.name].widgets) {
     const d = ref[w.label]; if (d) { w.color = d.color; if (d.root_color) w.root_color = d.root_color; }
   }
-  Store.set("ef.layouts", layouts); Store.set("ef.palette", 3);
+  Store.set("ef.layouts", layouts); Store.set("ef.palette", 4);
 }
-const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour", vol: 65, preset: "acier", synthMidi: false }, Store.get("ef.settings", {}));
+const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour", vol: 65, preset: "acier", synthMidi: false, bpm: 120, bars: 2, metro: true, loopCtl: false }, Store.get("ef.settings", {}));
 const lumToGamma = l => 1 - l / 100 * 0.7, satToK = v => 1 + v / 100 * 1.2;
 const saveAll = () => { Store.set("ef.layouts", layouts); Store.set("ef.current", current); Store.set("ef.settings", settings); };
 
@@ -1040,6 +1244,8 @@ const engine = new Core.Engine(clone(layouts[current].widgets), {
   onMidi: m => { logMidi(m); synth.midi(m); },
 });
 const specs = () => layouts[current].widgets;
+const looper = engine.looper = new Core.Looper({ bpm: settings.bpm, bars: settings.bars, loopControls: settings.loopCtl });
+looper.onBeat = (b, bar) => { if (settings.metro) synth.click(bar); };
 
 function applyLayout(keepSel = true) {
   try { engine.load(clone(specs())); }
@@ -1276,13 +1482,14 @@ const FIELDS = {
   pad: [["note", "int", "Note"], ["channel", "int", "Canal"], ["pressure", "sel:|poly|channel|cc", "Pression"], ["pressure_cc", "int", "CC pression"],
     ["velocity_gain", "num", "Gain vélocité"], ["velocity_curve", "num", "Courbe vélocité"]],
   fader: [["cc", "int", "CC"], ["channel", "int", "Canal"], ["hires", "bool", "CC 14 bits"]],
+  loop: [["track", "int", "Piste (1 à 4)"]],
   xy: [["cc_x", "int", "CC X"], ["cc_y", "int", "CC Y"], ["cc_z", "int", "CC pression"], ["channel", "int", "Canal"], ["z_gain", "num", "Gain pression"], ["hires", "bool", "CC 14 bits"]],
   mpe_keys: [["mode", "sel:mpe|poly", "Mode"], ["root", "int", "Note racine"], ["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"],
     ["row_interval", "int", "Intervalle rangées"], ["ch_lo", "int", "MPE 1er canal"], ["ch_hi", "int", "MPE dernier canal"], ["channel", "int", "Canal (poly)"], ["bend_range", "int", "Bend ±"]],
 };
-const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier" };
+const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier", loop: "Boucle" };
 const DEFAULTS = {
-  pad: { w: 5, h: 5, note: 36, channel: 10, color: "#ff5a1f" }, fader: { w: 3, h: 12, cc: 30, channel: 1, color: "#e8e8e8" },
+  pad: { w: 5, h: 5, note: 36, channel: 10, color: "#ff5a1f" }, loop: { w: 2, h: 2, track: 1, color: "#ffffff" }, fader: { w: 3, h: 12, cc: 30, channel: 1, color: "#e8e8e8" },
   xy: { w: 12, h: 12, cc_x: 30, cc_y: 31, cc_z: 32, channel: 1, color: "#b6ff3b" },
   mpe_keys: { w: 18, h: 12, root: 40, cell_w: 3, cell_h: 4, row_interval: 5, mode: "mpe", channels: [2, 9], bend_range: 48, color: "#4fc3ff", root_color: "#ff5a1f" },
 };
@@ -1345,6 +1552,7 @@ function freeSpot(w, h) {
 }
 document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
   const type = b.dataset.add, d = clone(DEFAULTS[type]), [x, y] = freeSpot(d.w, d.h);
+  if (type === "loop") d.track = Math.min(4, specs().filter(s => s.type === "loop").length + 1);
   const n = specs().filter(s => s.type === type).length + 1;
   specs().push({ type, label: `${TYPE_NAMES[type].toLowerCase()} ${n}`, x, y, ...d });
   selected = specs().length - 1; applyLayout();
@@ -1465,13 +1673,60 @@ setInterval(() => {
 }, 100);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && synth.on && synth.ctx.state !== "running") synth.ctx.resume(); });
 
+// ------------------------------------------------------------ looper
+const LBL = Core.LOOP_STATE;
+$("#lp-tracks").innerHTML = looper.tracks.map((_, i) => `<div class="trk" data-i="${i}" data-s="empty">
+  <button class="main" data-a="press">${i + 1} · vide</button><button data-a="mute">Muet</button><button data-a="clear">Effacer</button></div>`).join("");
+function renderLoop() {
+  looper.tracks.forEach((tr, i) => {
+    const el = document.querySelector(`.trk[data-i="${i}"]`);
+    el.dataset.s = tr.state; el.dataset.m = tr.muted;
+    el.querySelector(".main").textContent = `${i + 1} · ${LBL[tr.state]}${tr.muted ? " (muette)" : ""}`;
+    el.querySelector("[data-a=mute]").textContent = tr.muted ? "Son" : "Muet";
+  });
+  $("#lp-play").textContent = looper.running ? "Stop" : "Lecture";
+  $("#lp-play").classList.toggle("hot", looper.running);
+  $("#lp-bars").value = looper.bars; $("#lp-bars").disabled = looper.tracks.some(t => t.state !== "empty");
+  const marks = [...$("#lp-bar").querySelectorAll("b")]; if (marks.length !== looper.bars - 1) {
+    marks.forEach(m => m.remove());
+    for (let k = 1; k < looper.bars; k++) $("#lp-bar").insertAdjacentHTML("beforeend", `<b style="left:${k / looper.bars * 100}%"></b>`);
+  }
+  engine.widgets.forEach(w => { if (w.track !== undefined) w.dirty = true; });
+}
+$("#lp-tracks").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const i = +b.closest(".trk").dataset.i, t = now(), a = b.dataset.a;
+  const msgs = a === "press" ? looper.press(i, t) : a === "mute" ? looper.mute(i) : looper.clear(i);
+  engine.emitLoop(msgs, t); renderLoop();
+};
+$("#lp-play").onclick = () => {
+  const t = now();
+  if (looper.running) engine.emitLoop(looper.stop(t), t); else looper.start(t);
+  renderLoop();
+};
+const setBpm = v => { if (!v || Number.isNaN(v)) return; looper.setBpm(v, now()); settings.bpm = looper.bpm; $("#lp-bpm").value = looper.bpm; saveAll(); };
+$("#lp-bpm").value = settings.bpm;
+$("#lp-bpm").onchange = e => setBpm(parseInt(e.target.value, 10));
+$("#lp-minus").onclick = () => setBpm(looper.bpm - 1); $("#lp-plus").onclick = () => setBpm(looper.bpm + 1);
+$("#lp-bars").onchange = e => { if (looper.setBars(+e.target.value)) { settings.bars = looper.bars; saveAll(); } renderLoop(); };
+$("#lp-metro").checked = settings.metro; $("#lp-metro").onchange = e => { settings.metro = e.target.checked; saveAll(); };
+$("#lp-ctl").checked = settings.loopCtl; $("#lp-ctl").onchange = e => { settings.loopCtl = looper.loopControls = e.target.checked; saveAll(); };
+let lastLoopKey = "";
+(function loopFrame() {
+  requestAnimationFrame(loopFrame);
+  $("#lp-bar i").style.width = looper.running ? (looper.pos(now()) / looper.beats * 100) + "%" : "0";
+  const k = JSON.stringify(looper.state()) + looper.running;
+  if (k !== lastLoopKey) { lastLoopKey = k; renderLoop(); }
+})();
+renderLoop();
+
 // ------------------------------------------------------------ barre et onglets
 $("#b-connect").onclick = () => {
   if (!access) return connect();
   refreshPorts();
   if (eraeOut) startSession();
 };
-$("#b-panic").onclick = () => { engine.panic(); synth.panic(); if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); } };
+$("#b-panic").onclick = () => { engine.emitLoop(looper.stop(now()), now()); engine.panic(); synth.panic(); renderLoop(); if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); } };
 $("#b-full").onclick = async () => { try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); } catch { /* refuse */ } };
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
@@ -1483,7 +1738,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
 }
 applyLayout(false);
 setStatus("off", "Erae non connectée");
-window.EraeFold = { engine, synth };            // acces console pour le diagnostic
+window.EraeFold = { engine, synth, looper };            // acces console pour le diagnostic
 }
 
 </script>
