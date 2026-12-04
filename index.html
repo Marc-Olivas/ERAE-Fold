@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0d0e10">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>Erae Fold</title>
+<style>
+/* VOICE: instrument de scene, froid, precis. IDEA: le rack d'un studio indus, une face avant en acier.
+   PICTURE: le miroir LED de l'Erae, en grand. COLOUR: graphite, rouille, bleu acier. TYPE: system-ui condense, chiffres tabulaires.
+   LAYOUT: miroir en haut, panneau a onglets dessous ; cote a cote au-dela de 1100px. */
+:root{--bg:#0d0e10;--panel:#16181b;--line:#2a2e33;--ink:#d8dde2;--mute:#8a939c;--rust:#ff5a1f;--blue:#4fc3ff;--ok:#7ddc6f;--warn:#ffb020;
+  color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Roboto",sans-serif;overflow:hidden;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  -webkit-tap-highlight-color:transparent;user-select:none}
+button,select,input,textarea{font:inherit;color:inherit}
+button{background:#22262b;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button:active{background:#2c3137}
+button.hot{background:var(--rust);border-color:var(--rust);color:#120700;font-weight:700}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+select,input,textarea{background:#0f1113;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px 10px;font-size:16px;width:100%}
+input[type=color]{padding:4px;height:44px}
+input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--rust)}
+textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user-select:text}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+#app{display:grid;grid-template-rows:auto auto 1fr;height:100%}
+@media (min-width:1100px){#app{grid-template-columns:minmax(0,1.6fr) minmax(360px,1fr);grid-template-rows:auto 1fr}
+  #bar{grid-column:1/-1}#stage{grid-row:2}#side{grid-row:2}}
+</style>
+</head>
+<body>
+<div id="app">
+
+<style>
+#bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+#bar h1{font-size:17px;margin:0 6px 0 0;letter-spacing:.02em;font-weight:800}
+#bar h1 b{color:var(--rust)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:99px;background:#0f1113;border:1px solid var(--line);font-size:13px;white-space:nowrap}
+.pill i{width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.pill.ok i{background:var(--ok)}.pill.warn i{background:var(--warn)}.pill.err i{background:#ff4040}
+#bar .sp{flex:1}
+#bar button{padding:0 12px}
+#st-erae{flex:0 1 auto;overflow:hidden}#st-erae span{overflow:hidden;text-overflow:ellipsis}
+@media (max-width:600px){#st-rate{display:none}#bar h1{font-size:15px}}
+#mode{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#mode button{border:0;border-radius:0}
+#mode button[aria-pressed=true]{background:var(--blue);color:#001018;font-weight:700}
+</style>
+<header id="bar">
+  <h1>Erae <b>Fold</b></h1>
+  <span class="pill" id="st-erae"><i></i><span>Erae non connectée</span></span>
+  <span class="pill num" id="st-rate" title="Débit MIDI sortant"><i></i><span>0 o/s</span></span>
+  <span class="sp"></span>
+  <span id="mode" role="group" aria-label="Mode du miroir">
+    <button id="m-play" aria-pressed="true">Jouer</button><button id="m-edit" aria-pressed="false">Éditer</button>
+  </span>
+  <button id="b-full" aria-label="Plein écran">Plein écran</button>
+  <button id="b-panic">Panic</button>
+  <button id="b-connect" class="hot">Connecter l'Erae</button>
+</header>
+
+<style>
+#stage{position:relative;padding:10px;display:flex;align-items:center;justify-content:center;background:#070809;border-bottom:1px solid var(--line)}
+#mirror{width:100%;aspect-ratio:42/24;max-height:62vh;touch-action:none;display:block;border-radius:10px;background:#050506}
+@media (min-width:1100px){#stage{border-bottom:0;border-right:1px solid var(--line)}#mirror{max-height:none}}
+#hint{position:absolute;left:50%;top:16px;transform:translateX(-50%);font-size:13px;color:#fff;background:rgba(0,0,0,.7);padding:6px 12px;border-radius:99px;pointer-events:none;transition:opacity .4s;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis}
+#hint.gone{opacity:0}
+</style>
+<section id="stage">
+  <canvas id="mirror" aria-label="Miroir de la surface Erae, jouable au doigt"></canvas>
+  <div id="hint">Jeu au doigt actif aussi sur l'écran du Fold</div>
+</section>
+
+<style>
+#side{display:flex;flex-direction:column;overflow:hidden;background:var(--panel)}
+#tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--line);overflow-x:auto}
+#tabs button{border-radius:8px 8px 0 0;border-bottom:0;background:transparent;color:var(--mute)}
+#tabs button[aria-selected=true]{background:var(--bg);color:var(--ink);border-color:var(--line)}
+.tab{display:none;padding:12px;overflow:auto;flex:1;background:var(--bg)}
+.tab.on{display:block}
+h2{font-size:15px;margin:14px 0 8px;color:var(--mute);font-weight:600}
+h2:first-child{margin-top:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
+label.c{display:flex;gap:10px;align-items:center;min-height:44px}
+.w{display:grid;grid-template-columns:14px minmax(0,1fr);gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;background:var(--panel)}
+.w.sel{border-color:var(--blue)}
+.w .sw{width:14px;height:14px;border-radius:3px}
+.w b{display:block;font-weight:600}.w small{color:var(--mute);font-size:13px}
+.w.act{box-shadow:inset 3px 0 0 var(--rust)}
+#log{font:12px/1.5 ui-monospace,monospace;color:var(--mute);white-space:pre;max-height:260px;overflow:auto;background:#0a0b0c;border:1px solid var(--line);border-radius:8px;padding:8px;user-select:text}
+.note{font-size:13px;color:var(--mute)}
+.warn{color:var(--warn);font-size:13px}
+.help ol{padding-left:20px}.help li{margin-bottom:8px}.help code{background:#0f1113;padding:1px 5px;border-radius:4px}
+#meter{height:8px;background:#0f1113;border-radius:4px;overflow:hidden;border:1px solid var(--line)}#meter i{display:block;height:100%;width:0;background:var(--ok)}
+</style>
+<aside id="side">
+  <nav id="tabs" role="tablist">
+    <button role="tab" data-t="play" aria-selected="true">Jeu</button>
+    <button role="tab" data-t="layouts" aria-selected="false">Layouts</button>
+    <button role="tab" data-t="midi" aria-selected="false">MIDI</button>
+    <button role="tab" data-t="help" aria-selected="false">Mise en route</button>
+  </nav>
+
+  <section class="tab on" id="t-play" role="tabpanel">
+    <div class="row">
+      <button data-add="pad">+ Pad</button><button data-add="fader">+ Fader</button>
+      <button data-add="xy">+ XY</button><button data-add="mpe_keys">+ Clavier</button>
+    </div>
+    <div id="warn" class="warn"></div>
+    <div id="wlist"></div>
+    <div id="insp"></div>
+  </section>
+
+  <section class="tab" id="t-layouts" role="tabpanel">
+    <h2>Mes layouts</h2>
+    <div class="row"><select id="l-sel" aria-label="Layout actif"></select></div>
+    <div class="row">
+      <button id="l-new">Nouveau</button><button id="l-dup">Dupliquer</button>
+      <button id="l-ren">Renommer</button><button id="l-del">Supprimer</button>
+    </div>
+    <div id="l-dialog" class="row" hidden>
+      <input id="l-name" aria-label="Nom du layout" placeholder="Nom"><button id="l-ok" class="hot">OK</button><button id="l-cancel">Annuler</button>
+    </div>
+    <h2>JSON du layout</h2>
+    <textarea id="l-json" spellcheck="false" aria-label="JSON du layout"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="l-apply" class="hot">Appliquer le JSON</button><button id="l-copy">Copier</button>
+      <label class="f" style="flex:1;min-width:180px">Importer un fichier .json<input type="file" id="l-file" accept=".json,application/json"></label>
+    </div>
+    <div id="l-msg" class="note"></div>
+  </section>
+
+  <section class="tab" id="t-midi" role="tabpanel">
+    <h2>Ports</h2>
+    <div class="grid">
+      <label class="f">Erae (entrée)<select id="p-in"></select></label>
+      <label class="f">Erae (sortie API)<select id="p-out"></select></label>
+      <label class="f">Sortie MIDI jouée<select id="p-midi"></select></label>
+    </div>
+    <p class="note">Par défaut la musique repart dans l'Erae, qui la renvoie sur ses sorties MIDI A/B si le routage « USB Device → MIDI A/B » est activé sur l'Erae.</p>
+    <h2>Limiteur pour MIDI DIN</h2>
+    <label class="c"><input type="checkbox" id="din" checked> Regrouper les messages continus (bend, pression, CC)</label>
+    <label class="f">Cadence max : <span id="rate-v" class="num">60 Hz</span><input type="range" id="rate" min="20" max="250" step="5" value="60"></label>
+    <div id="meter" aria-hidden="true"><i></i></div>
+    <p class="note num" id="rate-txt">0 o/s sur 3125 o/s possibles en DIN</p>
+    <h2>Moniteur</h2>
+    <label class="c"><input type="checkbox" id="mon"> Afficher les messages envoyés</label>
+    <div id="log"></div>
+  </section>
+
+  <section class="tab help" id="t-help" role="tabpanel">
+    <h2>Une seule fois, sur l'ordinateur</h2>
+    <ol>
+      <li>Dans <b>Erae Lab</b>, crée un layout avec un élément <b>API zone</b> sur toute la surface (42 x 24), Zone Index <code>0</code>. Envoie-le dans l'Erae.</li>
+      <li>Sur l'Erae, écran <b>Routing</b> : active <b>USB Device → MIDI A</b> (et B si besoin).</li>
+    </ol>
+    <h2>À chaque session</h2>
+    <ol>
+      <li>Fold sur son chargeur, câble USB-C entre le Fold et le port USB Device de l'Erae (l'Erae garde sa propre alimentation).</li>
+      <li>Sur l'Erae, sélectionne le layout avec l'API zone.</li>
+      <li>Ouvre Erae Fold, touche <b>Connecter l'Erae</b>, accepte l'accès MIDI « contrôle total » (nécessaire pour les SysEx).</li>
+      <li>La pastille passe au vert et la surface s'allume.</li>
+    </ol>
+    <h2>Routage proposé</h2>
+    <ol>
+      <li>MIDI A vers le <b>SPD-S</b> : pads sur le canal 10, notes 36 à 45. Assigne tes samples à ces notes dans le SPD-S.</li>
+      <li>MIDI B vers un synthé : XY et faders sur le canal 1 (CC 20 à 29), clavier en MPE canaux 2 à 9, ou en mode « poly » sur un seul canal si le synthé ne gère pas le MPE.</li>
+    </ol>
+    <h2>Si ça coince</h2>
+    <ol>
+      <li><b>Pastille orange « pas d'API zone »</b> : le layout actif de l'Erae n'a pas de zone d'index 0.</li>
+      <li><b>Notes en retard sur les sorties DIN</b> : baisse la cadence du limiteur, ou passe le clavier en mode poly.</li>
+      <li><b>Rien ne se passe au toucher</b> : vérifie l'entrée Erae dans l'onglet MIDI, puis débranche et rebranche le câble.</li>
+    </ol>
+    <p class="note">L'écran reste allumé tant que l'appli est au premier plan. Ajoute-la à l'écran d'accueil depuis le menu de Chrome : elle marche ensuite hors ligne.</p>
+  </section>
+</aside>
+</div>
+
+<script>
+// ===== Erae Fold : coeur (protocole SysEx Erae 2, widgets, moteur, limiteur DIN) =====
+// Aucune dependance au DOM : teste sous Node.
+"use strict";
+const Core = (() => {
+  // ---------------------------------------------------------------- protocole
+  const HEADER = [0x00, 0x21, 0x50, 0x00, 0x01, 0x00, 0x02, 0x01, 0x01, 0x04];
+  const SW = 42, SH = 24, MAX_PIXELS = SW * SH;
+  const DEFAULT_PREFIX = [0x7D, 0x45, 0x32];
+  const CLICK = 0, SLIDE = 1, RELEASE = 2;
+
+  function bitize7(src) {
+    const out = [];
+    for (let i = 0; i < src.length; i += 7) {
+      const chunk = Array.from(src.slice(i, i + 7));
+      let msb = 0;
+      chunk.forEach((b, j) => { msb |= ((b >> 7) & 1) << (6 - j); });
+      out.push(msb, ...chunk.map(b => b & 0x7F));
+    }
+    return out;
+  }
+  function unbitize7(enc) {
+    const out = [];
+    for (let i = 0; i < enc.length; i += 8) {
+      const msb = enc[i];
+      for (let j = 0; j < 7 && i + 1 + j < enc.length; j++) {
+        out.push((enc[i + 1 + j] & 0x7F) | (((msb >> (6 - j)) & 1) << 7));
+      }
+    }
+    return out;
+  }
+  const checksum = a => a.reduce((c, b) => c ^ b, 0);
+  function u7(name, v) {
+    v = v | 0;
+    if (v < 0 || v > 127) throw new RangeError(`${name}=${v} hors plage 0..127`);
+    return v;
+  }
+  function prefixOk(p) {
+    if (p.length > 16 || p.some(b => b < 0 || b > 0x7F)) throw new RangeError("prefixe invalide");
+    return p;
+  }
+  const color7 = rgb => rgb.map(c => Math.max(0, Math.min(255, c | 0)) >> 1);
+  function image(x, y, w, h, px) {
+    if (px.length !== w * h * 3) throw new RangeError("taille d'image incoherente");
+    if (w * h > MAX_PIXELS) throw new RangeError("image > 1008 pixels");
+    const enc = bitize7(px);
+    return [u7("x", x), u7("y", y), u7("w", w), u7("h", h), ...enc, checksum(enc)];
+  }
+  const P = {
+    startStreaming: (prefix = DEFAULT_PREFIX) => [...HEADER, 0x01, ...prefixOk(prefix)],
+    endStreaming: () => [...HEADER, 0x02],
+    boundaryRequest: z => [...HEADER, 0x10, u7("zone", z)],
+    clearZone: z => [...HEADER, 0x20, u7("zone", z)],
+    setPixel: (z, x, y, rgb) => [...HEADER, 0x21, u7("zone", z), u7("x", x), u7("y", y), ...color7(rgb)],
+    drawRect: (z, x, y, w, h, rgb) => [...HEADER, 0x22, u7("zone", z), u7("x", x), u7("y", y), u7("w", w), u7("h", h), ...color7(rgb)],
+    drawImage: (z, x, y, w, h, px) => [...HEADER, 0x23, u7("zone", z), ...image(x, y, w, h, px)],
+    versionRequest: (prefix = DEFAULT_PREFIX) => [...HEADER, 0x7F, ...prefixOk(prefix)],
+  };
+  const frame = d => [0xF0, ...d, 0xF7];
+  const hex = a => Array.from(a, b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+
+  function parse(data, prefix = DEFAULT_PREFIX) {
+    let d = Array.from(data);
+    if (d[0] === 0xF0) d = d.slice(1);
+    if (d[d.length - 1] === 0xF7) d = d.slice(0, -1);
+    for (let i = 0; i < prefix.length; i++) if (d[i] !== prefix[i]) return null;
+    const b = d.slice(prefix.length);
+    if (!b.length) return null;
+    if (b[0] === 0x7F && b.length >= 2) {
+      if (b[1] === 0x01 && b.length >= 5)
+        return { type: "boundary", zone: b[2], width: b[3] === 0x7F ? null : b[3], height: b[4] === 0x7F ? null : b[4] };
+      if (b[1] === 0x02 && b.length >= 3) return { type: "version", version: b[2] };
+      return { type: "unknown", body: b };
+    }
+    if (b.length === 27 && b[0] <= 2) {
+      const xyzEnc = b.slice(12, 26);
+      if (checksum(xyzEnc) !== b[26]) return { type: "unknown", body: b };
+      const fid = unbitize7(b.slice(2, 12)).slice(0, 8);
+      const dv = new DataView(new Uint8Array(unbitize7(xyzEnc).slice(0, 12)).buffer);
+      return {
+        type: "finger", action: b[0], zone: b[1], finger: hex(fid.reverse()).replace(/ /g, "").toLowerCase(),
+        x: dv.getFloat32(0, true), y: dv.getFloat32(4, true), z: dv.getFloat32(8, true),
+      };
+    }
+    return { type: "unknown", body: b };
+  }
+  function encodeFinger(ev, prefix = DEFAULT_PREFIX) {     // pour les tests
+    const id = [];
+    let s = ev.finger.padStart(16, "0");
+    for (let i = 14; i >= 0; i -= 2) id.push(parseInt(s.slice(i, i + 2), 16));
+    const buf = new DataView(new ArrayBuffer(12));
+    buf.setFloat32(0, ev.x, true); buf.setFloat32(4, ev.y, true); buf.setFloat32(8, ev.z, true);
+    const xyz = bitize7(Array.from(new Uint8Array(buf.buffer)));
+    return [...prefix, ev.action, ev.zone, ...bitize7(id), ...xyz, checksum(xyz)];
+  }
+
+  // ---------------------------------------------------------------- MIDI
+  const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+  const c01 = v => clamp(v, 0, 1);
+  const chn = c => { if (c < 1 || c > 16) throw new RangeError(`canal ${c} hors 1..16`); return c - 1; };
+  const M = {
+    on: (c, n, v) => [0x90 | chn(c), n & 127, clamp(Math.round(v), 1, 127)],
+    off: (c, n) => [0x80 | chn(c), n & 127, 0],
+    cc: (c, n, v) => [0xB0 | chn(c), n & 127, clamp(Math.round(v), 0, 127)],
+    pat: (c, n, v) => [0xA0 | chn(c), n & 127, clamp(Math.round(v), 0, 127)],
+    cp: (c, v) => [0xD0 | chn(c), clamp(Math.round(v), 0, 127)],
+    pb: (c, v) => { v = clamp(Math.round(v), 0, 16383); return [0xE0 | chn(c), v & 127, v >> 7]; },
+  };
+  function ccValue(c, n, v, hires) {
+    v = c01(v);
+    if (hires && n < 32) { const v14 = Math.round(v * 16383); return [M.cc(c, n, v14 >> 7), M.cc(c, n + 32, v14 & 127)]; }
+    return [M.cc(c, n, v * 127)];
+  }
+  function rpn(c, param, msb, lsb) {
+    const o = [M.cc(c, 101, param >> 7), M.cc(c, 100, param & 127), M.cc(c, 6, msb)];
+    if (lsb !== undefined) o.push(M.cc(c, 38, lsb));
+    return o.concat([M.cc(c, 101, 127), M.cc(c, 100, 127)]);
+  }
+  const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const noteName = n => NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
+
+  // ---------------------------------------------------------------- couleurs
+  function rgb(c) {
+    if (Array.isArray(c)) return c.map(v => v | 0);
+    const s = String(c).replace("#", "");
+    return [0, 2, 4].map(i => parseInt(s.slice(i, i + 2), 16) || 0);
+  }
+  const dim = (c, k) => c.map(v => clamp(Math.round(v * k), 0, 255));
+
+  // ---------------------------------------------------------------- framebuffer
+  class Canvas {
+    constructor(w, h) { this.w = w; this.h = h; this.buf = new Uint8Array(w * h * 3); this.dirty = [0, 0, w, h]; }
+    mark(x0, y0, x1, y1) {
+      const d = this.dirty;
+      this.dirty = d ? [Math.min(d[0], x0), Math.min(d[1], y0), Math.max(d[2], x1), Math.max(d[3], y1)] : [x0, y0, x1, y1];
+    }
+    fill(x, y, w, h, c) {
+      const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(this.w, x + w), y1 = Math.min(this.h, y + h);
+      if (x0 >= x1 || y0 >= y1) return;
+      let changed = false;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) {
+        const i = (yy * this.w + xx) * 3;
+        if (this.buf[i] !== c[0] || this.buf[i + 1] !== c[1] || this.buf[i + 2] !== c[2]) {
+          this.buf[i] = c[0]; this.buf[i + 1] = c[1]; this.buf[i + 2] = c[2]; changed = true;
+        }
+      }
+      if (changed) this.mark(x0, y0, x1, y1);
+    }
+    crop(x, y, w, h) {
+      const out = new Array(w * h * 3); let k = 0;
+      for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
+        const i = (yy * this.w + xx) * 3; out[k++] = this.buf[i]; out[k++] = this.buf[i + 1]; out[k++] = this.buf[i + 2];
+      }
+      return out;
+    }
+    popDirty() { const d = this.dirty; this.dirty = null; return d ? [d[0], d[1], d[2] - d[0], d[3] - d[1]] : null; }
+  }
+
+  // ---------------------------------------------------------------- widgets
+  class Velocity {
+    constructor(o) { this.win = (o.velocity_window_ms ?? 6) / 1000; this.gain = o.velocity_gain ?? 1; this.curve = o.velocity_curve ?? 0.5; }
+    of(z) { return Math.round(1 + 126 * Math.pow(c01(z * this.gain), this.curve)); }
+  }
+
+  class Widget {
+    constructor(s) {
+      this.spec = s; this.x = s.x | 0; this.y = s.y | 0; this.w = s.w | 0; this.h = s.h | 0;
+      this.color = rgb(s.color || "#ffffff"); this.label = s.label || s.type; this.dirty = true;
+    }
+    contains(px, py) { const cx = Math.floor(px), cy = Math.floor(py); return cx >= this.x && cx < this.x + this.w && cy >= this.y && cy < this.y + this.h; }
+    u(px) { return c01((px - this.x) / Math.max(this.w - 1, 1)); }
+    v(py) { return c01((py - this.y) / Math.max(this.h - 1, 1)); }
+    touch() { return []; } tick() { return []; } panic() { return []; } init() { return []; }
+    info() { return ""; }
+    render(cv) { cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.12)); }
+  }
+
+  class Pad extends Widget {
+    constructor(s) {
+      super(s); this.note = s.note ?? 36; this.ch = s.channel ?? 10; this.vel = new Velocity(s);
+      this.pressure = s.pressure || null; this.pcc = s.pressure_cc ?? 1; this.f = new Map(); this.level = 0; this.lastVel = 0; this.lastP = -1;
+    }
+    fire(f) { f.sent = true; this.lastVel = this.vel.of(f.zmax); return [M.on(this.ch, this.note, this.lastVel)]; }
+    pmsg(z) {
+      if (!this.pressure) return [];
+      const p = Math.round(c01(z) * 127); if (p === this.lastP) return []; this.lastP = p;
+      if (this.pressure === "poly") return [M.pat(this.ch, this.note, p)];
+      if (this.pressure === "channel") return [M.cp(this.ch, p)];
+      return [M.cc(this.ch, this.pcc, p)];
+    }
+    touch(ev, now) {
+      let o = [];
+      if (ev.action === CLICK) {
+        const f = { t0: now, zmax: ev.z, z: ev.z, sent: false }; this.f.set(ev.finger, f);
+        if (this.vel.win <= 0) o = o.concat(this.fire(f));
+      } else {
+        const f = this.f.get(ev.finger); if (!f) return o;
+        f.z = ev.z; f.zmax = Math.max(f.zmax, ev.z);
+        if (!f.sent && (ev.action === RELEASE || now - f.t0 >= this.vel.win)) o = o.concat(this.fire(f));
+        if (ev.action === SLIDE && f.sent) o = o.concat(this.pmsg(Math.max(...[...this.f.values()].map(g => g.z))));
+        if (ev.action === RELEASE) {
+          this.f.delete(ev.finger);
+          if (!this.f.size) { o = o.concat(this.pmsg(0)); o.push(M.off(this.ch, this.note)); }
+        }
+      }
+      this.level = Math.max(0, ...[...this.f.values()].map(g => g.z)); this.dirty = true;
+      return o;
+    }
+    tick(now) { let o = []; for (const f of this.f.values()) if (!f.sent && now - f.t0 >= this.vel.win) o = o.concat(this.fire(f)); return o; }
+    panic() { const had = this.f.size; this.f.clear(); return had ? [M.off(this.ch, this.note)] : []; }
+    info() { return `${noteName(this.note)} (${this.note}) ch${this.ch}` + (this.lastVel ? `  vel ${this.lastVel}` : ""); }
+    active() { return this.f.size > 0; }
+    render(cv) { cv.fill(this.x, this.y, this.w, this.h, dim(this.color, this.f.size ? 0.35 + 0.65 * c01(this.level * 1.5) : 0.12)); }
+  }
+
+  class Fader extends Widget {
+    constructor(s) {
+      super(s); this.num = s.cc ?? 1; this.ch = s.channel ?? 1; this.hires = !!s.hires; this.value = c01(s.value ?? 0);
+      this.vertical = (s.orientation || (this.h >= this.w ? "vertical" : "horizontal")) === "vertical"; this.n = 0; this.last = "";
+    }
+    emit(force) { const m = ccValue(this.ch, this.num, this.value, this.hires); const k = JSON.stringify(m); if (k === this.last && !force) return []; this.last = k; return m; }
+    init() { return this.emit(true); }
+    touch(ev) {
+      if (ev.action === CLICK) this.n++;
+      if (ev.action === RELEASE) { this.n = Math.max(0, this.n - 1); this.dirty = true; return []; }
+      this.value = this.vertical ? this.v(ev.y) : this.u(ev.x); this.dirty = true; return this.emit();
+    }
+    info() { return `CC${this.num} ch${this.ch}  ${Math.round(this.value * 100)}%`; }
+    active() { return this.n > 0; }
+    render(cv) {
+      cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.06));
+      const k = this.n ? 1 : 0.45;
+      if (this.vertical) cv.fill(this.x, this.y, this.w, Math.round(this.value * this.h), dim(this.color, k));
+      else cv.fill(this.x, this.y, Math.round(this.value * this.w), this.h, dim(this.color, k));
+    }
+  }
+
+  class XY extends Widget {
+    constructor(s) {
+      super(s); this.cx = s.cc_x ?? null; this.cy = s.cc_y ?? null; this.cz = s.cc_z ?? null; this.ch = s.channel ?? 1;
+      this.hires = !!s.hires; this.zg = s.z_gain ?? 1; this.rel0 = s.release_z_to_zero ?? true;
+      this.pos = [0.5, 0.5]; this.z = 0; this.owner = null; this.last = {};
+    }
+    send(n, v) {
+      if (n === null || n === undefined) return [];
+      const m = ccValue(this.ch, n, v, this.hires), k = JSON.stringify(m);
+      if (this.last[n] === k) return []; this.last[n] = k; return m;
+    }
+    touch(ev) {
+      if (ev.action === CLICK && this.owner === null) this.owner = ev.finger;
+      if (ev.finger !== this.owner) return [];
+      let o = [];
+      if (ev.action === RELEASE) { this.owner = null; if (this.rel0) { this.z = 0; o = this.send(this.cz, 0); } }
+      else {
+        this.pos = [this.u(ev.x), this.v(ev.y)]; this.z = c01(ev.z * this.zg);
+        o = [...this.send(this.cx, this.pos[0]), ...this.send(this.cy, this.pos[1]), ...this.send(this.cz, this.z)];
+      }
+      this.dirty = true; return o;
+    }
+    info() {
+      const p = v => Math.round(v * 100);
+      return [this.cx !== null && `X CC${this.cx} ${p(this.pos[0])}`, this.cy !== null && `Y CC${this.cy} ${p(this.pos[1])}`,
+        this.cz !== null && `Z CC${this.cz} ${p(this.z)}`].filter(Boolean).join("  ");
+    }
+    active() { return this.owner !== null; }
+    render(cv) {
+      cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.07));
+      const px = this.x + Math.round(this.pos[0] * (this.w - 1)), py = this.y + Math.round(this.pos[1] * (this.h - 1));
+      const line = dim(this.color, this.owner !== null ? 0.25 : 0.15);
+      cv.fill(this.x, py, this.w, 1, line); cv.fill(px, this.y, 1, this.h, line);
+      const on = this.owner !== null, r = on && this.z > 0.5 ? 1 : 0;
+      cv.fill(px - r, py - r, 1 + 2 * r, 1 + 2 * r, dim([255, 255, 255], on ? 0.5 + 0.5 * this.z : 0.4));
+    }
+  }
+
+  class Keys extends Widget {
+    constructor(s) {
+      super(s); this.root = s.root ?? 40; this.cw = s.cell_w ?? 3; this.chh = s.cell_h ?? 3; this.ri = s.row_interval ?? 5;
+      this.mode = s.mode || "mpe"; const [lo, hi] = s.channels || [2, 9];
+      this.chans = []; for (let c = lo; c <= hi; c++) this.chans.push(c);
+      this.ch = s.channel ?? 1; this.bend = s.bend_range ?? 48; this.tcc = s.timbre_cc ?? 74;
+      this.rootColor = rgb(s.root_color || "#ff5a1f"); this.vel = new Velocity({ velocity_window_ms: 4, ...s });
+      this.slide = s.pitch_slide ?? true; this.cfg = s.send_mpe_config ?? true;
+      this.cols = Math.floor(this.w / this.cw); this.rows = Math.floor(this.h / this.chh); this.vo = new Map(); this.age = 0;
+    }
+    init() {
+      if (this.mode !== "mpe" || !this.cfg || this.chans[0] !== 2) return [];
+      let o = rpn(1, 6, this.chans.length);
+      for (const c of this.chans) o = o.concat(rpn(c, 0, this.bend, 0));
+      return o;
+    }
+    noteAt(c, r) { return this.root + c + r * this.ri; }
+    alloc() {
+      if (this.mode !== "mpe") return this.ch;
+      const used = new Set([...this.vo.values()].map(v => v.ch));
+      const free = this.chans.find(c => !used.has(c));
+      if (free !== undefined) return free;
+      return [...this.vo.values()].sort((a, b) => a.age - b.age)[0].ch;
+    }
+    timbre(v, y) { return Math.round(c01((y - v.ry) / Math.max(this.chh - 1, 1)) * 127); }
+    fire(v) { v.sent = true; return [M.on(v.ch, v.note, this.vel.of(v.zmax))]; }
+    touch(ev, now) {
+      let o = [];
+      if (ev.action === CLICK) {
+        const col = Math.floor((Math.floor(ev.x) - this.x) / this.cw), row = Math.floor((Math.floor(ev.y) - this.y) / this.chh);
+        if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) return o;
+        const ch = this.alloc(), note = this.noteAt(col, row);
+        for (const [fid, v] of [...this.vo]) {
+          if (this.mode === "mpe" ? v.ch === ch : v.note === note) { if (v.sent) o.push(M.off(v.ch, v.note)); this.vo.delete(fid); }
+        }
+        const v = { ch, note, x0: ev.x, ry: this.y + row * this.chh, col, row, t0: now, zmax: ev.z, z: ev.z, sent: false, age: ++this.age };
+        this.vo.set(ev.finger, v);
+        if (this.mode === "mpe") o.push(M.pb(ch, 8192), M.cc(ch, this.tcc, this.timbre(v, ev.y)), M.cp(ch, 0));
+        if (this.vel.win <= 0) o = o.concat(this.fire(v));
+      } else {
+        const v = this.vo.get(ev.finger); if (!v) return o;
+        v.z = ev.z; v.zmax = Math.max(v.zmax, ev.z);
+        if (!v.sent && (ev.action === RELEASE || now - v.t0 >= this.vel.win)) o = o.concat(this.fire(v));
+        if (ev.action === SLIDE) {
+          const p = Math.round(c01(ev.z) * 127);
+          if (this.mode === "mpe") {
+            if (this.slide) o.push(M.pb(v.ch, 8192 + Math.round(clamp((ev.x - v.x0) / this.cw / this.bend, -1, 1) * 8191)));
+            o.push(M.cc(v.ch, this.tcc, this.timbre(v, ev.y)), M.cp(v.ch, p));
+          } else o.push(M.pat(v.ch, v.note, p));
+        } else { o.push(M.off(v.ch, v.note)); this.vo.delete(ev.finger); }
+      }
+      this.dirty = true; return o;
+    }
+    tick(now) { let o = []; for (const v of this.vo.values()) if (!v.sent && now - v.t0 >= this.vel.win) o = o.concat(this.fire(v)); return o; }
+    panic() { const o = [...this.vo.values()].filter(v => v.sent).map(v => M.off(v.ch, v.note)); this.vo.clear(); return o; }
+    info() {
+      const n = [...this.vo.values()].map(v => noteName(v.note));
+      return (this.mode === "mpe" ? `MPE ch${this.chans[0]}-${this.chans[this.chans.length - 1]} ±${this.bend}` : `poly ch${this.ch}`) +
+        `  racine ${noteName(this.root)}` + (n.length ? `  [${n.join(" ")}]` : "");
+    }
+    active() { return this.vo.size > 0; }
+    render(cv) {
+      const held = new Map([...this.vo.values()].map(v => [v.col + "," + v.row, v.z]));
+      for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) {
+        const isRoot = (this.noteAt(c, r) - this.root) % 12 === 0, base = isRoot ? this.rootColor : this.color, key = c + "," + r;
+        const k = held.has(key) ? 0.45 + 0.55 * c01(held.get(key) * 1.5) : isRoot ? 0.3 : (c + r) % 2 ? 0.05 : 0.1;
+        cv.fill(this.x + c * this.cw, this.y + r * this.chh, this.cw, this.chh, dim(base, k));
+      }
+    }
+  }
+
+  const REGISTRY = { pad: Pad, fader: Fader, xy: XY, mpe_keys: Keys };
+  function build(spec) {
+    const C = REGISTRY[spec.type];
+    if (!C) throw new Error(`type de widget inconnu : ${spec.type}`);
+    return new C(spec);
+  }
+  function checkLayout(ws, w = SW, h = SH) {
+    const warn = [];
+    ws.forEach((a, i) => {
+      if (a.x < 0 || a.y < 0 || a.x + a.w > w || a.y + a.h > h) warn.push(`"${a.label}" déborde de la zone ${w}x${h}`);
+      ws.slice(i + 1).forEach(b => {
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) warn.push(`"${a.label}" chevauche "${b.label}"`);
+      });
+    });
+    return warn;
+  }
+
+  // ---------------------------------------------------------------- limiteur de debit (DIN 31,25 kbit/s)
+  class OutQueue {
+    constructor(send, rateHz = 0) { this.send = send; this.rate = rateHz; this.pending = new Map(); this.last = 0; this.bytes = 0; }
+    static urgent(m) {
+      const st = m[0] & 0xF0;
+      return st === 0x90 || st === 0x80 || (st === 0xB0 && [6, 38, 100, 101, 120, 121, 123].includes(m[1]));
+    }
+    flushChannel(ch) {
+      for (const [k, m] of [...this.pending]) if ((m[0] & 0x0F) === ch) { this.out(m); this.pending.delete(k); }
+    }
+    out(m) { this.bytes += m.length; this.send(m); }
+    push(m) {
+      if (!this.rate || OutQueue.urgent(m)) { if (this.rate) this.flushChannel(m[0] & 0x0F); this.out(m); return; }
+      const st = m[0] & 0xF0, key = st === 0xB0 || st === 0xA0 ? m[0] + ":" + m[1] : String(m[0]);
+      this.pending.set(key, m);
+    }
+    flush(now) {
+      if (!this.pending.size || (this.rate && now - this.last < 1 / this.rate)) return;
+      this.last = now;
+      for (const m of this.pending.values()) this.out(m);
+      this.pending.clear();
+    }
+  }
+
+  // ---------------------------------------------------------------- moteur
+  class Engine {
+    constructor(specs, opts = {}) {
+      this.zone = opts.zone ?? 0; this.size = [SW, SH];
+      this.out = new OutQueue(opts.midiOut || (() => {}), opts.rateHz || 0);
+      this.sysex = opts.sysex || null;          // (data sans F0/F7) => envoi vers l'Erae
+      this.onMidi = opts.onMidi || null;
+      this.load(specs);
+    }
+    load(specs, silent = false) {
+      const widgets = specs.map(build);            // valide avant de remplacer
+      if (this.widgets && !silent) this.panic();
+      this.specs = specs; this.widgets = widgets; this.capture = new Map();
+      this.canvas = new Canvas(...this.size);
+      if (silent) return;
+      let init = []; for (const w of this.widgets) init = init.concat(w.init());
+      this.emit(init);
+    }
+    hit(x, y) { return this.widgets.find(w => w.contains(x, y)) || null; }
+    event(ev, now) {
+      if (ev.zone !== this.zone) return;
+      if (ev.action === CLICK) { const w = this.hit(ev.x, ev.y); if (!w) return; this.capture.set(ev.finger, w); }
+      const w = this.capture.get(ev.finger); if (!w) return;
+      const m = w.touch(ev, now);
+      if (ev.action === RELEASE) this.capture.delete(ev.finger);
+      this.emit(m);
+    }
+    emit(msgs) { for (const m of msgs) { this.out.push(m); if (this.onMidi) this.onMidi(m); } }
+    tick(now) { let o = []; for (const w of this.widgets) o = o.concat(w.tick(now)); this.emit(o); this.out.flush(now); }
+    render() {
+      for (const w of this.widgets) if (w.dirty) { w.render(this.canvas); w.dirty = false; }
+      const r = this.canvas.popDirty();
+      if (r && this.sysex) this.sysex(P.drawImage(this.zone, ...r, this.canvas.crop(...r)));
+      return r;
+    }
+    redrawAll() { this.canvas.mark(0, 0, this.canvas.w, this.canvas.h); }
+    panic() { let o = []; for (const w of this.widgets) o = o.concat(w.panic()); this.capture.clear(); this.emit(o); this.out.flush(Infinity); }
+  }
+
+  const DEFAULT_LAYOUT = {
+    name: "EP indus (Fold)",
+    widgets: [
+      { type: "xy", label: "drive / filtre", x: 0, y: 12, w: 14, h: 12, cc_x: 20, cc_y: 21, cc_z: 22, channel: 1, color: "#ff5a1f" },
+      { type: "xy", label: "FM / réso", x: 15, y: 12, w: 13, h: 12, cc_x: 23, cc_y: 24, cc_z: 25, channel: 1, z_gain: 1.3, color: "#4fc3ff" },
+      { type: "fader", label: "texture", x: 29, y: 12, w: 3, h: 12, cc: 26, channel: 1, color: "#e8e8e8" },
+      { type: "fader", label: "bruit", x: 33, y: 12, w: 3, h: 12, cc: 27, channel: 1, color: "#b6ff3b" },
+      { type: "fader", label: "reverb", x: 37, y: 12, w: 3, h: 12, cc: 28, channel: 1, color: "#7a5cff" },
+      { type: "pad", label: "kick", x: 0, y: 6, w: 5, h: 5, note: 36, channel: 10, color: "#ff2a00" },
+      { type: "pad", label: "snare", x: 6, y: 6, w: 5, h: 5, note: 38, channel: 10, color: "#ff8a00" },
+      { type: "pad", label: "métal 1", x: 12, y: 6, w: 5, h: 5, note: 40, channel: 10, color: "#c0c8d0", pressure: "poly" },
+      { type: "pad", label: "métal 2", x: 18, y: 6, w: 5, h: 5, note: 41, channel: 10, color: "#c0c8d0", pressure: "poly" },
+      { type: "pad", label: "pierre 1", x: 0, y: 0, w: 5, h: 5, note: 42, channel: 10, color: "#8a6a4a" },
+      { type: "pad", label: "pierre 2", x: 6, y: 0, w: 5, h: 5, note: 43, channel: 10, color: "#8a6a4a" },
+      { type: "pad", label: "impact", x: 12, y: 0, w: 5, h: 5, note: 44, channel: 10, color: "#ffffff" },
+      { type: "pad", label: "drone", x: 18, y: 0, w: 5, h: 5, note: 45, channel: 10, color: "#4fc3ff", pressure: "cc", pressure_cc: 29 },
+      { type: "mpe_keys", label: "clavier", x: 24, y: 0, w: 18, h: 12, root: 40, cell_w: 3, cell_h: 4, row_interval: 5,
+        mode: "mpe", channels: [2, 9], bend_range: 48, color: "#4fc3ff", root_color: "#ff5a1f" },
+    ],
+  };
+
+  return {
+    HEADER, SW, SH, DEFAULT_PREFIX, CLICK, SLIDE, RELEASE, bitize7, unbitize7, checksum, P, frame, hex, parse, encodeFinger,
+    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT,
+  };
+})();
+if (typeof module !== "undefined") module.exports = Core;
+
+</script>
+<script>
+// ===== Erae Fold : interface (Web MIDI, miroir, editeur, layouts) =====
+{
+const $ = s => document.querySelector(s);
+const clone = o => JSON.parse(JSON.stringify(o));
+const Store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } },
+};
+const now = () => performance.now() / 1000;
+
+// ------------------------------------------------------------ etat
+let layouts = Store.get("ef.layouts", null) || { [Core.DEFAULT_LAYOUT.name]: clone(Core.DEFAULT_LAYOUT) };
+let current = Store.get("ef.current", Core.DEFAULT_LAYOUT.name);
+if (!layouts[current]) current = Object.keys(layouts)[0];
+const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "" }, Store.get("ef.settings", {}));
+const saveAll = () => { Store.set("ef.layouts", layouts); Store.set("ef.current", current); Store.set("ef.settings", settings); };
+
+let access = null, eraeIn = null, eraeOut = null, midiOut = null;
+let mode = "play", selected = -1, needsDraw = true;
+const status = { state: "off", version: null, zone: null };
+
+const engine = new Core.Engine(clone(layouts[current].widgets), {
+  midiOut: m => { if (midiOut) try { midiOut.send(m); } catch { /* port perdu */ } },
+  sysex: d => { if (eraeOut) try { eraeOut.send(Core.frame(d)); } catch { /* port perdu */ } },
+  rateHz: settings.din ? settings.rate : 0,
+  onMidi: m => logMidi(m),
+});
+const specs = () => layouts[current].widgets;
+
+function applyLayout(keepSel = true) {
+  try { engine.load(clone(specs())); }
+  catch (e) { $("#warn").textContent = e.message; return false; }
+  if (!keepSel || selected >= specs().length) selected = -1;
+  const w = Core.checkLayout(engine.widgets);
+  $("#warn").textContent = w.join(" · ");
+  engine.redrawAll(); needsDraw = true; saveAll(); renderList(); renderInspector(); renderLayouts();
+  return true;
+}
+
+// ------------------------------------------------------------ Web MIDI
+async function connect() {
+  if (!navigator.requestMIDIAccess) { setStatus("err", "Web MIDI indisponible : ouvre l'appli dans Chrome (HTTPS)"); return; }
+  try { access = await navigator.requestMIDIAccess({ sysex: true }); }
+  catch (e) { setStatus("err", "Accès MIDI refusé"); return; }
+  access.onstatechange = () => refreshPorts();
+  refreshPorts();
+  keepAwake();
+}
+const isErae = p => /erae/i.test(p.name || "");
+function pick(list, savedId) {
+  return list.find(p => p.id === savedId) || list.filter(isErae).sort((a, b) => /mpe/i.test(a.name) - /mpe/i.test(b.name) || a.name.length - b.name.length)[0] || null;
+}
+function fillSelect(sel, list, val, extra = []) {
+  sel.innerHTML = "";
+  for (const [v, t] of extra) sel.add(new Option(t, v));
+  for (const p of list) sel.add(new Option(p.name, p.id));
+  sel.value = val;
+}
+function refreshPorts() {
+  if (!access) return;
+  const ins = [...access.inputs.values()].filter(p => p.state === "connected");
+  const outs = [...access.outputs.values()].filter(p => p.state === "connected");
+  const inP = pick(ins, settings.inId), outP = pick(outs, settings.outId);
+  fillSelect($("#p-in"), ins, inP ? inP.id : "", [["", "Aucune"]]);
+  fillSelect($("#p-out"), outs, outP ? outP.id : "", [["", "Aucune"]]);
+  fillSelect($("#p-midi"), outs.filter(p => !isErae(p)), settings.midi, [["__erae__", "Erae 2 (vers MIDI A/B)"], ["__none__", "Aucune"]]);
+  if ($("#p-midi").value !== settings.midi) $("#p-midi").value = "__erae__";
+  bind(inP, outP);
+}
+function bind(inP, outP) {
+  if (eraeIn && eraeIn !== inP) eraeIn.onmidimessage = null;
+  const changed = outP !== eraeOut;
+  eraeIn = inP; eraeOut = outP;
+  if (eraeIn) eraeIn.onmidimessage = onMessage;
+  const m = settings.midi;
+  midiOut = m === "__erae__" ? eraeOut : m === "__none__" ? null : (access && access.outputs.get(m)) || null;
+  if (!eraeOut || !eraeIn) { setStatus("off", "Erae non trouvée : vérifie le câble USB-C"); return; }
+  if (changed || status.state === "off") startSession();
+}
+function startSession() {
+  status.version = null; status.zone = null;
+  eraeOut.send(Core.frame(Core.P.startStreaming()));
+  eraeOut.send(Core.frame(Core.P.versionRequest()));
+  eraeOut.send(Core.frame(Core.P.boundaryRequest(engine.zone)));
+  setStatus("warn", "Erae connectée, en attente de réponse…");
+  engine.load(clone(specs()));                 // renvoie la config MPE et les valeurs de faders
+  engine.redrawAll(); needsDraw = true;
+  setTimeout(() => { if (status.zone === null && eraeOut) setStatus("warn", "Erae connectée, l'API ne répond pas (firmware ?)"); }, 1500);
+}
+function onMessage(e) {
+  const d = e.data;
+  if (d[0] !== 0xF0) return;
+  const ev = Core.parse(d);
+  if (!ev) return;
+  if (ev.type === "finger") engine.event(ev, now());
+  else if (ev.type === "version") { status.version = ev.version; updateStatusText(); }
+  else if (ev.type === "boundary" && ev.zone === engine.zone) {
+    status.zone = ev.width === null ? false : [ev.width, ev.height];
+    updateStatusText(); engine.redrawAll();
+  }
+}
+function updateStatusText() {
+  if (status.zone === false) return setStatus("warn", "Pas d'API zone 0 dans le layout actif de l'Erae");
+  const z = status.zone ? ` · zone ${status.zone[0]}x${status.zone[1]}` : "";
+  setStatus("ok", `Erae connectée${status.version ? " · API v" + status.version : ""}${z}`);
+}
+function setStatus(kind, text) {
+  status.state = kind; const p = $("#st-erae"); p.className = "pill " + kind; p.lastElementChild.textContent = text;
+  $("#b-connect").textContent = kind === "off" || kind === "err" ? "Connecter l'Erae" : "Reconnecter";
+}
+function stopSession() {
+  if (!eraeOut) return;
+  try { engine.panic(); eraeOut.send(Core.frame(Core.P.clearZone(engine.zone))); eraeOut.send(Core.frame(Core.P.endStreaming())); } catch { /* deja parti */ }
+}
+let wake = null;
+async function keepAwake() { try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.onrelease = () => { wake = null; }; } } catch { /* refuse */ } }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && access) keepAwake(); });
+window.addEventListener("pagehide", stopSession);
+
+// ------------------------------------------------------------ boucle
+let lastFrame = 0, lastBytes = 0, lastRateT = now();
+setInterval(() => {
+  const t = now();
+  engine.tick(t);
+  if (t - lastFrame >= 1 / 30) { lastFrame = t; if (engine.render()) needsDraw = true; }
+  if (t - lastRateT >= 1) {
+    const bps = Math.round((engine.out.bytes - lastBytes) / (t - lastRateT)); lastBytes = engine.out.bytes; lastRateT = t;
+    const load = bps / 3125, p = $("#st-rate");
+    p.className = "pill num " + (load > 0.8 ? "err" : load > 0.5 ? "warn" : bps ? "ok" : "");
+    p.lastElementChild.textContent = bps + " o/s";
+    $("#meter i").style.width = Math.min(100, load * 100) + "%";
+    $("#meter i").style.background = load > 0.8 ? "#ff4040" : load > 0.5 ? "var(--warn)" : "var(--ok)";
+    $("#rate-txt").textContent = `${bps} o/s sur 3125 o/s possibles en DIN`;
+  }
+}, 2);
+
+// ------------------------------------------------------------ miroir
+const cv = $("#mirror"), ctx = cv.getContext("2d");
+let cell = 10;
+const gamma = v => Math.round(255 * Math.pow(v / 255, 0.55));
+function resize() {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  cell = cv.width / Core.SW; needsDraw = true;
+}
+new ResizeObserver(resize).observe(cv);
+function rectOf(w) { return [w.x * cell, (Core.SH - w.y - w.h) * cell, w.w * cell, w.h * cell]; }
+function draw() {
+  requestAnimationFrame(draw);
+  if (!needsDraw) return; needsDraw = false;
+  const buf = engine.canvas.buf, g = Math.max(1, cell * 0.12), r = cell * 0.18;
+  ctx.fillStyle = "#050506"; ctx.fillRect(0, 0, cv.width, cv.height);
+  for (let y = 0; y < Core.SH; y++) for (let x = 0; x < Core.SW; x++) {
+    const i = (y * Core.SW + x) * 3;
+    ctx.fillStyle = `rgb(${gamma(buf[i])},${gamma(buf[i + 1])},${gamma(buf[i + 2])})`;
+    ctx.beginPath(); ctx.roundRect(x * cell + g / 2, (Core.SH - 1 - y) * cell + g / 2, cell - g, cell - g, r); ctx.fill();
+  }
+  const dpr = window.devicePixelRatio || 1, fs = Math.max(11, Math.min(18, cell / dpr * 0.62)) * dpr;
+  engine.widgets.forEach((w, i) => {
+    const [x, y, ww, hh] = rectOf(w), sel = i === selected;
+    if (mode === "edit" || sel) {
+      ctx.lineWidth = sel ? 3 : 1.5; ctx.setLineDash(sel ? [] : [6, 5]);
+      ctx.strokeStyle = sel ? "#4fc3ff" : "rgba(255,255,255,.45)"; ctx.strokeRect(x + 1.5, y + 1.5, ww - 3, hh - 3); ctx.setLineDash([]);
+      if (mode === "edit" && sel) { ctx.fillStyle = "#4fc3ff"; ctx.fillRect(x + ww - cell * 0.9, y + hh - cell * 0.9, cell * 0.9, cell * 0.9); }
+    }
+    ctx.font = `700 ${fs}px system-ui,sans-serif`; ctx.textBaseline = "top";
+    ctx.fillStyle = "rgba(0,0,0,.55)"; const t = w.label, tw = ctx.measureText(t).width;
+    if (tw < ww - 6) {
+      ctx.fillRect(x + 4, y + 4, tw + 8, fs + 6); ctx.fillStyle = "#fff"; ctx.fillText(t, x + 8, y + 7);
+      if ((w.active && w.active()) || sel) {
+        const info = w.info(); ctx.font = `500 ${fs * 0.85}px system-ui,sans-serif`;
+        const iw = ctx.measureText(info).width;
+        if (iw < ww - 6 && hh > fs * 2.6) {
+          ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(x + 4, y + fs + 12, iw + 8, fs);
+          ctx.fillStyle = "#cfe9ff"; ctx.fillText(info, x + 8, y + fs + 13);
+        }
+      }
+    }
+  });
+}
+requestAnimationFrame(draw);
+
+// ------------------------------------------------------------ toucher sur le Fold
+const toSurface = e => {
+  const r = cv.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width * Core.SW, Core.SH - (e.clientY - r.top) / r.height * Core.SH];
+};
+const pressure = e => (e.pressure > 0 && e.pressure < 1 ? Math.min(1, e.pressure * 1.4) : 0.7);
+let drag = null;
+let hintTimer = setTimeout(() => $("#hint").classList.add("gone"), 6000);
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId);
+  $("#hint").classList.add("gone");
+  const [x, y] = toSurface(e);
+  if (mode === "play") { engine.event({ action: 0, zone: engine.zone, finger: "p" + e.pointerId, x, y, z: pressure(e) }, now()); return; }
+  const i = engine.widgets.findIndex(w => w.contains(x, y));
+  selectWidget(i);
+  if (i < 0) return;
+  const s = specs()[i], cx = Math.floor(x), cy = Math.floor(y);
+  const handle = cx >= s.x + s.w - 1 && cy <= s.y;            // coin bas droit a l'ecran
+  drag = { i, handle, dx: cx - s.x, dy: cy - s.y, top: s.y + s.h };
+});
+cv.addEventListener("pointermove", e => {
+  const [x, y] = toSurface(e);
+  if (mode === "play") { if (e.buttons || e.pointerType === "touch") engine.event({ action: 1, zone: engine.zone, finger: "p" + e.pointerId, x, y, z: pressure(e) }, now()); return; }
+  if (!drag) return;
+  const s = specs()[drag.i], cx = Math.max(0, Math.min(Core.SW - 1, Math.floor(x))), cy = Math.max(0, Math.min(Core.SH - 1, Math.floor(y)));
+  if (drag.handle) { s.w = Math.max(1, cx - s.x + 1); s.y = Math.min(cy, drag.top - 1); s.h = drag.top - s.y; }
+  else { s.x = Math.max(0, Math.min(Core.SW - s.w, cx - drag.dx)); s.y = Math.max(0, Math.min(Core.SH - s.h, cy - drag.dy)); drag.top = s.y + s.h; }
+  engine.load(clone(specs()), true); engine.redrawAll(); needsDraw = true;
+});
+const up = e => {
+  if (mode === "play") { const [x, y] = toSurface(e); engine.event({ action: 2, zone: engine.zone, finger: "p" + e.pointerId, x, y, z: 0 }, now()); return; }
+  if (drag) { drag = null; applyLayout(); }
+};
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+
+function setMode(m) {
+  mode = m; $("#m-play").setAttribute("aria-pressed", m === "play"); $("#m-edit").setAttribute("aria-pressed", m === "edit");
+  $("#hint").textContent = m === "play" ? "Jeu au doigt actif aussi sur l'écran du Fold" : "Glisse un élément pour le déplacer, tire le carré bleu pour le redimensionner";
+  $("#hint").classList.remove("gone"); clearTimeout(hintTimer); hintTimer = setTimeout(() => $("#hint").classList.add("gone"), 6000);
+  needsDraw = true;
+}
+$("#m-play").onclick = () => setMode("play"); $("#m-edit").onclick = () => setMode("edit");
+
+// ------------------------------------------------------------ liste et inspecteur
+const COMMON = [["label", "text", "Nom"], ["color", "color", "Couleur"], ["x", "int", "X"], ["y", "int", "Y"], ["w", "int", "Largeur"], ["h", "int", "Hauteur"]];
+const FIELDS = {
+  pad: [["note", "int", "Note"], ["channel", "int", "Canal"], ["pressure", "sel:|poly|channel|cc", "Pression"], ["pressure_cc", "int", "CC pression"],
+    ["velocity_gain", "num", "Gain vélocité"], ["velocity_curve", "num", "Courbe vélocité"]],
+  fader: [["cc", "int", "CC"], ["channel", "int", "Canal"], ["hires", "bool", "CC 14 bits"]],
+  xy: [["cc_x", "int", "CC X"], ["cc_y", "int", "CC Y"], ["cc_z", "int", "CC pression"], ["channel", "int", "Canal"], ["z_gain", "num", "Gain pression"], ["hires", "bool", "CC 14 bits"]],
+  mpe_keys: [["mode", "sel:mpe|poly", "Mode"], ["root", "int", "Note racine"], ["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"],
+    ["row_interval", "int", "Intervalle rangées"], ["ch_lo", "int", "MPE 1er canal"], ["ch_hi", "int", "MPE dernier canal"], ["channel", "int", "Canal (poly)"], ["bend_range", "int", "Bend ±"]],
+};
+const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier" };
+const DEFAULTS = {
+  pad: { w: 5, h: 5, note: 36, channel: 10, color: "#ff5a1f" }, fader: { w: 3, h: 12, cc: 30, channel: 1, color: "#e8e8e8" },
+  xy: { w: 12, h: 12, cc_x: 30, cc_y: 31, cc_z: 32, channel: 1, color: "#b6ff3b" },
+  mpe_keys: { w: 18, h: 12, root: 40, cell_w: 3, cell_h: 4, row_interval: 5, mode: "mpe", channels: [2, 9], bend_range: 48, color: "#4fc3ff", root_color: "#ff5a1f" },
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hexColor = c => (Array.isArray(c) ? "#" + c.map(v => v.toString(16).padStart(2, "0")).join("") : c || "#ffffff");
+
+function selectWidget(i) { selected = i; needsDraw = true; renderList(); renderInspector(); }
+function renderList() {
+  $("#wlist").innerHTML = engine.widgets.map((w, i) =>
+    `<div class="w${i === selected ? " sel" : ""}" data-i="${i}"><span class="sw" style="background:${esc(hexColor(specs()[i].color))}"></span>
+     <span><b>${esc(w.label)}</b><small class="num" data-info="${i}">${esc(TYPE_NAMES[specs()[i].type])} · ${esc(w.info())}</small></span></div>`).join("")
+    || `<p class="note">Layout vide : ajoute un élément avec les boutons ci-dessus.</p>`;
+}
+$("#wlist").onclick = e => { const d = e.target.closest(".w"); if (d) selectWidget(+d.dataset.i === selected ? -1 : +d.dataset.i); };
+setInterval(() => {
+  engine.widgets.forEach((w, i) => {
+    const el = document.querySelector(`[data-info="${i}"]`);
+    if (el) { el.textContent = `${TYPE_NAMES[specs()[i].type]} · ${w.info()}`; el.closest(".w").classList.toggle("act", !!(w.active && w.active())); }
+  });
+  if (engine.widgets.some(w => w.active && w.active())) needsDraw = true;
+}, 120);
+
+function fieldHtml(s, [k, t, label]) {
+  let v = s[k];
+  if (k === "ch_lo") v = (s.channels || [2, 9])[0];
+  if (k === "ch_hi") v = (s.channels || [2, 9])[1];
+  if (t === "bool") return `<label class="c"><input type="checkbox" data-k="${k}" data-t="bool"${v ? " checked" : ""}> ${label}</label>`;
+  if (t.startsWith("sel:")) {
+    const opts = t.slice(4).split("|").map(o => `<option value="${o}"${(v ?? "") === o ? " selected" : ""}>${o || "aucune"}</option>`).join("");
+    return `<label class="f">${label}<select data-k="${k}" data-t="sel">${opts}</select></label>`;
+  }
+  const type = t === "color" ? "color" : t === "text" ? "text" : "number";
+  const val = t === "color" ? hexColor(v) : v ?? "";
+  return `<label class="f">${label}<input type="${type}" data-k="${k}" data-t="${t}" value="${esc(val)}"${t === "num" ? ' step="0.05"' : ""} inputmode="${t === "text" || t === "color" ? "text" : "decimal"}"></label>`;
+}
+function renderInspector() {
+  const s = specs()[selected];
+  if (!s) { $("#insp").innerHTML = ""; return; }
+  $("#insp").innerHTML = `<h2>${esc(TYPE_NAMES[s.type])} : ${esc(s.label || "")}</h2>
+    <div class="grid">${COMMON.concat(FIELDS[s.type] || []).map(f => fieldHtml(s, f)).join("")}</div>
+    <div class="row" style="margin-top:10px"><button id="w-dup">Dupliquer</button><button id="w-del">Supprimer</button></div>`;
+  $("#w-del").onclick = () => { specs().splice(selected, 1); selected = -1; applyLayout(); };
+  $("#w-dup").onclick = () => { const c = clone(s); c.label = (c.label || c.type) + " 2"; specs().push(c); selected = specs().length - 1; applyLayout(); };
+}
+$("#insp").addEventListener("change", e => {
+  const el = e.target, k = el.dataset.k, t = el.dataset.t, s = specs()[selected];
+  if (!k || !s) return;
+  let v = t === "bool" ? el.checked : t === "int" ? parseInt(el.value, 10) : t === "num" ? parseFloat(el.value) : el.value;
+  if ((t === "int" || t === "num") && Number.isNaN(v)) return;
+  if (k === "ch_lo" || k === "ch_hi") { s.channels = s.channels || [2, 9]; s.channels[k === "ch_lo" ? 0 : 1] = v; }
+  else if (t === "sel" && v === "") delete s[k];
+  else s[k] = v;
+  applyLayout();
+});
+function freeSpot(w, h) {
+  for (let y = Core.SH - h; y >= 0; y--) for (let x = 0; x <= Core.SW - w; x++) {
+    if (!specs().some(s => x < s.x + s.w && s.x < x + w && y < s.y + s.h && s.y < y + h)) return [x, y];
+  }
+  return [0, 0];
+}
+document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
+  const type = b.dataset.add, d = clone(DEFAULTS[type]), [x, y] = freeSpot(d.w, d.h);
+  const n = specs().filter(s => s.type === type).length + 1;
+  specs().push({ type, label: `${TYPE_NAMES[type].toLowerCase()} ${n}`, x, y, ...d });
+  selected = specs().length - 1; applyLayout();
+});
+
+// ------------------------------------------------------------ layouts
+function renderLayouts() {
+  const sel = $("#l-sel"); sel.innerHTML = "";
+  Object.keys(layouts).forEach(n => sel.add(new Option(n, n))); sel.value = current;
+  $("#l-json").value = JSON.stringify(layouts[current], null, 1);
+}
+$("#l-sel").onchange = e => { engine.panic(); current = e.target.value; selected = -1; applyLayout(false); };
+let dialog = null;
+function ask(action, preset) { dialog = action; $("#l-dialog").hidden = false; $("#l-name").value = preset; $("#l-name").focus(); }
+const uniq = n => { let k = n, i = 2; while (layouts[k]) k = `${n} ${i++}`; return k; };
+$("#l-new").onclick = () => ask("new", uniq("Nouveau layout"));
+$("#l-dup").onclick = () => ask("dup", uniq(current + " copie"));
+$("#l-ren").onclick = () => ask("ren", current);
+$("#l-cancel").onclick = () => { $("#l-dialog").hidden = true; };
+$("#l-ok").onclick = () => {
+  const n = $("#l-name").value.trim(); if (!n) return;
+  if (dialog === "ren") { if (n !== current) { if (layouts[n]) return msg("Ce nom existe déjà."); layouts[n] = layouts[current]; layouts[n].name = n; delete layouts[current]; current = n; } }
+  else { if (layouts[n]) return msg("Ce nom existe déjà."); layouts[n] = dialog === "dup" ? { ...clone(layouts[current]), name: n } : { name: n, widgets: [] }; current = n; selected = -1; }
+  $("#l-dialog").hidden = true; applyLayout(false);
+};
+$("#l-del").onclick = () => {
+  if (Object.keys(layouts).length < 2) return msg("Garde au moins un layout.");
+  if ($("#l-del").dataset.armed !== "1") { $("#l-del").dataset.armed = "1"; $("#l-del").textContent = "Confirmer la suppression"; return; }
+  $("#l-del").dataset.armed = ""; $("#l-del").textContent = "Supprimer";
+  delete layouts[current]; current = Object.keys(layouts)[0]; selected = -1; applyLayout(false);
+};
+function msg(t) { $("#l-msg").textContent = t; }
+function importJson(text) {
+  try {
+    let j = JSON.parse(text); if (Array.isArray(j)) j = { widgets: j };
+    if (!Array.isArray(j.widgets)) throw new Error("il faut un tableau « widgets »");
+    j.widgets.forEach(Core.build);
+    let name = j.name || current;
+    if (name !== current && layouts[name]) name = uniq(name);
+    j.name = name;
+    delete layouts[current]; layouts[name] = j; current = name; selected = -1;
+    applyLayout(false); msg("Layout appliqué.");
+  } catch (e) { msg("JSON refusé : " + e.message); }
+}
+$("#l-apply").onclick = () => importJson($("#l-json").value);
+$("#l-copy").onclick = async () => { try { await navigator.clipboard.writeText($("#l-json").value); msg("Copié."); } catch { $("#l-json").select(); msg("Sélectionné : copie avec le menu."); } };
+$("#l-file").onchange = async e => { const f = e.target.files[0]; if (f) { const t = await f.text(); $("#l-json").value = t; importJson(t); } };
+
+// ------------------------------------------------------------ MIDI : reglages et moniteur
+$("#din").checked = settings.din; $("#rate").value = settings.rate; $("#rate-v").textContent = settings.rate + " Hz";
+const setRate = () => { engine.out.rate = settings.din ? settings.rate : 0; saveAll(); };
+$("#din").onchange = e => { settings.din = e.target.checked; setRate(); };
+$("#rate").oninput = e => { settings.rate = +e.target.value; $("#rate-v").textContent = settings.rate + " Hz"; setRate(); };
+$("#p-in").onchange = e => { settings.inId = e.target.value; saveAll(); refreshPorts(); };
+$("#p-out").onchange = e => { settings.outId = e.target.value; saveAll(); refreshPorts(); };
+$("#p-midi").onchange = e => { engine.panic(); settings.midi = e.target.value; saveAll(); refreshPorts(); };
+const NAMES = { 0x80: "note off", 0x90: "note on ", 0xA0: "poly AT ", 0xB0: "CC      ", 0xD0: "pression", 0xE0: "bend    " };
+let logBuf = [];
+function logMidi(m) {
+  if (!$("#mon").checked) return;
+  const st = m[0] & 0xF0, ch = (m[0] & 15) + 1;
+  const body = st === 0x90 || st === 0x80 || st === 0xA0 ? `${Core.noteName(m[1])} ${m[2]}` : st === 0xB0 ? `${m[1]} = ${m[2]}` : st === 0xE0 ? `${(m[1] | (m[2] << 7)) - 8192}` : `${m[1]}`;
+  logBuf.push(`ch${String(ch).padStart(2)} ${NAMES[st] || st.toString(16)} ${body}`);
+}
+setInterval(() => {
+  if (!logBuf.length) return;
+  const el = $("#log"); el.textContent = (el.textContent + "\n" + logBuf.join("\n")).split("\n").slice(-200).join("\n").trim();
+  el.scrollTop = el.scrollHeight; logBuf = [];
+}, 100);
+
+// ------------------------------------------------------------ barre et onglets
+$("#b-connect").onclick = () => {
+  if (!access) return connect();
+  refreshPorts();
+  if (eraeOut) startSession();
+};
+$("#b-panic").onclick = () => { engine.panic(); if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); } };
+$("#b-full").onclick = async () => { try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); } catch { /* refuse */ } };
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.id === "t-" + b.dataset.t));
+});
+
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  navigator.serviceWorker.register("sw.js").catch(() => { /* hors ligne indisponible */ });
+}
+applyLayout(false);
+setStatus("off", "Erae non connectée");
+}
+
+</script>
+</body>
+</html>
