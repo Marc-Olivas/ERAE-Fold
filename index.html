@@ -243,7 +243,18 @@ const Core = (() => {
     drawRect: (z, x, y, w, h, rgb) => [...HEADER, 0x22, u7("zone", z), u7("x", x), u7("y", y), u7("w", w), u7("h", h), ...color7(rgb)],
     drawImage: (z, x, y, w, h, px) => [...HEADER, 0x23, u7("zone", z), ...image(x, y, w, h, px)],
     versionRequest: (prefix = DEFAULT_PREFIX) => [...HEADER, 0x7F, ...prefixOk(prefix)],
+    // mode "Plugin Surface" : toute la surface, sans API zone dans le layout
+    sessionOpen: (name, prefix = DEFAULT_PREFIX) => {
+      const n = Array.from(name, ch => ch.charCodeAt(0) & 0x7F);
+      return [...HEADER, 0x30, n.length, ...n, ...prefixOk(prefix)];
+    },
+    sessionShow: s => [...HEADER, 0x31, u7("session", s)],
+    sessionHeartbeat: (s, prefix = DEFAULT_PREFIX) => [...HEADER, 0x32, u7("session", s), ...prefixOk(prefix)],
+    sessionClose: s => [...HEADER, 0x33, u7("session", s)],
+    sessionClear: s => [...HEADER, 0x40, u7("session", s)],
+    sessionDrawImage: (s, x, y, w, h, px) => [...HEADER, 0x43, u7("session", s), ...image(x, y, w, h, px)],
   };
+  const SESSION_KINDS = { 3: "opened", 4: "refused", 5: "focus", 6: "closed" };
   const frame = d => [0xF0, ...d, 0xF7];
   const hex = a => Array.from(a, b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
 
@@ -258,6 +269,7 @@ const Core = (() => {
       if (b[1] === 0x01 && b.length >= 5)
         return { type: "boundary", zone: b[2], width: b[3] === 0x7F ? null : b[3], height: b[4] === 0x7F ? null : b[4] };
       if (b[1] === 0x02 && b.length >= 3) return { type: "version", version: b[2] };
+      if (SESSION_KINDS[b[1]]) return { type: "session", kind: SESSION_KINDS[b[1]], args: b.slice(2) };
       return { type: "unknown", body: b };
     }
     if (b.length === 27 && b[0] <= 2) {
@@ -576,7 +588,7 @@ const Core = (() => {
   // ---------------------------------------------------------------- moteur
   class Engine {
     constructor(specs, opts = {}) {
-      this.zone = opts.zone ?? 0; this.size = [SW, SH];
+      this.zone = opts.zone ?? 0; this.session = null; this.size = [SW, SH];
       this.out = new OutQueue(opts.midiOut || (() => {}), opts.rateHz || 0);
       this.sysex = opts.sysex || null;          // (data sans F0/F7) => envoi vers l'Erae
       this.onMidi = opts.onMidi || null;
@@ -593,7 +605,7 @@ const Core = (() => {
     }
     hit(x, y) { return this.widgets.find(w => w.contains(x, y)) || null; }
     event(ev, now) {
-      if (ev.zone !== this.zone) return;
+      if (this.session === null && ev.zone !== this.zone) return;
       if (ev.action === CLICK) { const w = this.hit(ev.x, ev.y); if (!w) return; this.capture.set(ev.finger, w); }
       const w = this.capture.get(ev.finger); if (!w) return;
       const m = w.touch(ev, now);
@@ -605,7 +617,10 @@ const Core = (() => {
     render() {
       for (const w of this.widgets) if (w.dirty) { w.render(this.canvas); w.dirty = false; }
       const r = this.canvas.popDirty();
-      if (r && this.sysex) this.sysex(P.drawImage(this.zone, ...r, this.canvas.crop(...r)));
+      if (r && this.sysex) {
+        const px = this.canvas.crop(...r);
+        this.sysex(this.session === null ? P.drawImage(this.zone, ...r, px) : P.sessionDrawImage(this.session, ...r, px));
+      }
       return r;
     }
     redrawAll() { this.canvas.mark(0, 0, this.canvas.w, this.canvas.h); }
@@ -721,8 +736,15 @@ function bind(inP, outP) {
   if (!eraeOut || !eraeIn) { setStatus("off", "Erae non trouvée : vérifie le câble USB-C"); return; }
   if (changed || status.state === "off") startSession();
 }
+let hb = null;
+function stopSurfaceSession() {
+  if (hb) clearInterval(hb); hb = null;
+  if (engine.session !== null && eraeOut) try { eraeOut.send(Core.frame(Core.P.sessionClose(engine.session))); } catch { /* port perdu */ }
+  engine.session = null;
+}
 function startSession() {
-  status.version = null; status.zone = null;
+  stopSurfaceSession();
+  status.version = null; status.zone = null; status.session = null;
   eraeOut.send(Core.frame(Core.P.startStreaming()));
   eraeOut.send(Core.frame(Core.P.versionRequest()));
   eraeOut.send(Core.frame(Core.P.boundaryRequest(engine.zone)));
@@ -740,10 +762,31 @@ function onMessage(e) {
   else if (ev.type === "version") { status.version = ev.version; updateStatusText(); }
   else if (ev.type === "boundary" && ev.zone === engine.zone) {
     status.zone = ev.width === null ? false : [ev.width, ev.height];
+    if (status.zone === false && engine.session === null) return trySurfaceSession();
     updateStatusText(); engine.redrawAll();
   }
+  else if (ev.type === "session") {
+    rawLog("Erae session " + ev.kind + " " + Core.hex(ev.args));
+    if (ev.kind === "opened") {
+      engine.session = ev.args.length ? ev.args[0] : 0; status.session = engine.session;
+      eraeOut.send(Core.frame(Core.P.sessionShow(engine.session)));
+      hb = setInterval(() => { try { eraeOut.send(Core.frame(Core.P.sessionHeartbeat(engine.session))); } catch { /* port perdu */ } }, 500);
+      engine.redrawAll(); updateStatusText();
+    } else if (ev.kind === "refused") setStatus("warn", "Mode surface entière refusé par l'Erae");
+    else if (ev.kind === "closed") { stopSurfaceSession(); setStatus("warn", "Session fermée par l'Erae : touche Reconnecter"); }
+    else if (ev.kind === "focus") updateStatusText();
+  }
+  else rawLog("Erae SysEx " + Core.hex(d));
 }
+function trySurfaceSession() {
+  setStatus("warn", "Pas d'API zone : essai du mode surface entière…");
+  rawLog("Pas d'API zone 0, ouverture d'une session surface entière");
+  eraeOut.send(Core.frame(Core.P.sessionOpen("EraeFold")));
+  setTimeout(() => { if (status.session === null && status.zone === false) setStatus("warn", "Pas d'API zone 0, et le mode surface entière ne répond pas (voir moniteur)"); }, 2000);
+}
+function rawLog(t) { logBuf.push("· " + t); }
 function updateStatusText() {
+  if (status.session !== null && status.session !== undefined) return setStatus("ok", `Erae connectée${status.version ? " · API v" + status.version : ""} · surface entière`);
   if (status.zone === false) return setStatus("warn", "Pas d'API zone 0 dans le layout actif de l'Erae");
   const z = status.zone ? ` · zone ${status.zone[0]}x${status.zone[1]}` : "";
   setStatus("ok", `Erae connectée${status.version ? " · API v" + status.version : ""}${z}`);
@@ -754,7 +797,12 @@ function setStatus(kind, text) {
 }
 function stopSession() {
   if (!eraeOut) return;
-  try { engine.panic(); eraeOut.send(Core.frame(Core.P.clearZone(engine.zone))); eraeOut.send(Core.frame(Core.P.endStreaming())); } catch { /* deja parti */ }
+  try {
+    engine.panic();
+    if (engine.session === null) eraeOut.send(Core.frame(Core.P.clearZone(engine.zone)));
+    eraeOut.send(Core.frame(Core.P.endStreaming()));
+  } catch { /* deja parti */ }
+  stopSurfaceSession();
 }
 let wake = null;
 async function keepAwake() { try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.onrelease = () => { wake = null; }; } } catch { /* refuse */ } }
