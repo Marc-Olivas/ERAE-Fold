@@ -100,12 +100,15 @@ label.c{display:flex;gap:10px;align-items:center;min-height:44px}
 .note{font-size:13px;color:var(--mute)}
 .warn{color:var(--warn);font-size:13px}
 .help ol{padding-left:20px}.help li{margin-bottom:8px}.help code{background:#0f1113;padding:1px 5px;border-radius:4px}
+.meter{height:10px;background:#0f1113;border-radius:4px;overflow:hidden;border:1px solid var(--line);margin-top:8px}.meter i{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
+#s-map table{border-collapse:collapse;width:100%}#s-map td{padding:5px 10px 5px 0;vertical-align:top;border-bottom:1px solid var(--line)}
 #meter{height:8px;background:#0f1113;border-radius:4px;overflow:hidden;border:1px solid var(--line)}#meter i{display:block;height:100%;width:0;background:var(--ok)}
 </style>
 <aside id="side">
   <nav id="tabs" role="tablist">
     <button role="tab" data-t="play" aria-selected="true">Jeu</button>
     <button role="tab" data-t="layouts" aria-selected="false">Layouts</button>
+    <button role="tab" data-t="son" aria-selected="false">Son</button>
     <button role="tab" data-t="midi" aria-selected="false">MIDI</button>
     <button role="tab" data-t="help" aria-selected="false">Mise en route</button>
   </nav>
@@ -137,6 +140,19 @@ label.c{display:flex;gap:10px;align-items:center;min-height:44px}
       <label class="f" style="flex:1;min-width:180px">Importer un fichier .json<input type="file" id="l-file" accept=".json,application/json"></label>
     </div>
     <div id="l-msg" class="note"></div>
+  </section>
+
+  <section class="tab" id="t-son" role="tabpanel">
+    <div class="row"><button id="s-on" class="hot">Activer le son interne</button><span class="pill num" id="s-lat"><i></i><span>son coupé</span></span></div>
+    <div id="s-meter" class="meter" aria-hidden="true"><i></i></div>
+    <div class="grid" style="margin-top:10px">
+      <label class="f">Volume : <span id="s-vol-v" class="num"></span><input type="range" id="s-vol" min="0" max="100" step="1"></label>
+      <label class="f">Son du clavier<select id="s-preset"></select></label>
+      <label class="c"><input type="checkbox" id="s-midi"> Envoyer aussi en MIDI vers l'Erae</label>
+    </div>
+    <p class="note">Le son sort par le haut-parleur, le casque Bluetooth ou un hub USB-C avec sortie audio. En Bluetooth, compte 150 à 250 ms de retard : la latence mesurée s'affiche ci-dessus.</p>
+    <h2>Qui fait quoi</h2>
+    <div id="s-map" class="note"></div>
   </section>
 
   <section class="tab" id="t-midi" role="tabpanel">
@@ -665,6 +681,17 @@ const Core = (() => {
       }
       return r;
     }
+    snapshot() {                                  // etat courant des faders et XY, pour initialiser un recepteur
+      let o = [];
+      for (const w of this.widgets) {
+        if (w instanceof Fader) o = o.concat(ccValue(w.ch, w.num, w.value, false));
+        else if (w instanceof XY) {
+          if (w.cx !== null) o = o.concat(ccValue(w.ch, w.cx, w.pos[0], false));
+          if (w.cy !== null) o = o.concat(ccValue(w.ch, w.cy, w.pos[1], false));
+        }
+      }
+      return o;
+    }
     redrawAll() { this.canvas.mark(0, 0, this.canvas.w, this.canvas.h); }
     panic() { let o = []; for (const w of this.widgets) o = o.concat(w.panic()); this.capture.clear(); this.emit(o); this.out.flush(Infinity); }
   }
@@ -699,6 +726,280 @@ if (typeof module !== "undefined") module.exports = Core;
 
 </script>
 <script>
+// ===== Erae Fold : moteur de son interne (Web Audio) =====
+// Recoit les memes messages MIDI que la sortie : canal 10 = batterie synthetisee,
+// autres canaux = voix FM (MPE ou poly), CC du canal 1 = chaine de sortie.
+"use strict";
+const Synth = (() => {
+  const mtof = n => 440 * Math.pow(2, (n - 69) / 12);
+  const c01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+  const PRESETS = {
+    acier: { label: "Acier (FM froide)", wave: "sine", ratio: 1.414, index: 2.2, attack: 0.004, decay: 0.6, sustain: 0.55, release: 0.5 },
+    verre: { label: "Verre (cloche)", wave: "sine", ratio: 3.5, index: 1.3, attack: 0.002, decay: 1.4, sustain: 0.25, release: 1.2 },
+    rouille: { label: "Rouille (saw sale)", wave: "sawtooth", ratio: 1.0, index: 0.6, attack: 0.01, decay: 0.4, sustain: 0.7, release: 0.35 },
+    nappe: { label: "Nappe (lente)", wave: "triangle", ratio: 2.0, index: 0.9, attack: 0.6, decay: 1.5, sustain: 0.8, release: 2.5 },
+  };
+  // CC du canal 1 -> parametre global (layout EP indus)
+  const CC_MAP = {
+    20: ["drive", "Saturation"], 21: ["cutoff", "Filtre global"], 22: ["drive2", "Saturation (pression XY 1)"],
+    23: ["fm", "Profondeur FM"], 24: ["reso", "Résonance"], 25: ["fm2", "FM (pression XY 2)"],
+    26: ["texture", "Texture (bitcrush)"], 27: ["noise", "Souffle dans les voix"], 28: ["reverb", "Réverb"], 29: ["drone", "Drone (pression)"],
+  };
+
+  class Engine {
+    constructor() {
+      this.ctx = null; this.on = false; this.voices = new Map(); this.drums = new Map();
+      this.p = { drive: 0.15, drive2: 0, cutoff: 1, reso: 0.1, fm: 0.4, fm2: 0, texture: 0, noise: 0, reverb: 0.25, drone: 0 };
+      this.preset = PRESETS.acier; this.bend = 48; this.chPB = new Map(); this.chTimbre = new Map(); this.chPress = new Map();
+      this.volume = 0.8; this._curveT = 0;
+    }
+    // ------------------------------------------------------------ demarrage (geste utilisateur requis)
+    async start() {
+      if (!this.ctx) this.build();
+      if (this.ctx.state !== "running") await this.ctx.resume();
+      this.on = true;
+    }
+    stop() { this.on = false; this.panic(); }
+    build() {
+      const C = window.AudioContext || window.webkitAudioContext;
+      const ctx = this.ctx = new C({ latencyHint: "interactive" });
+      const g = () => ctx.createGain();
+      this.synthBus = g(); this.drumBus = g(); this.drumBus.gain.value = 0.9; this.synthBus.gain.value = 0.35;
+      this.shaper = ctx.createWaveShaper(); this.shaper.oversample = "2x";
+      this.crusher = ctx.createWaveShaper();
+      this.filter = ctx.createBiquadFilter(); this.filter.type = "lowpass";
+      this.revSend = g(); this.reverb = ctx.createConvolver(); this.reverb.buffer = this.impulse(3.2);
+      this.comp = ctx.createDynamicsCompressor();
+      this.comp.threshold.value = -10; this.comp.ratio.value = 12; this.comp.attack.value = 0.003; this.comp.release.value = 0.2;
+      this.master = g(); this.master.gain.value = this.volume;
+      this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 1024;
+      this.synthBus.connect(this.shaper); this.drumBus.connect(this.shaper);
+      this.shaper.connect(this.crusher).connect(this.filter);
+      this.filter.connect(this.comp); this.filter.connect(this.revSend).connect(this.reverb).connect(this.comp);
+      this.comp.connect(this.master).connect(this.analyser).connect(ctx.destination);
+      const n = ctx.sampleRate * 2, buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+      this.noiseBuf = buf;
+      this.applyAll();
+    }
+    impulse(sec) {
+      const ctx = this.ctx, n = Math.floor(ctx.sampleRate * sec), b = ctx.createBuffer(2, n, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = b.getChannelData(ch); let lp = 0;
+        for (let i = 0; i < n; i++) { lp += 0.35 * ((Math.random() * 2 - 1) - lp); d[i] = lp * Math.pow(1 - i / n, 3.2); }
+      }
+      return b;
+    }
+    // ------------------------------------------------------------ parametres globaux
+    applyAll() { this.curves(true); this.setFilter(); this.revSend.gain.value = this.p.reverb * 0.9; }
+    curves(force) {
+      const now = performance.now(); if (!force && now - this._curveT < 30) { clearTimeout(this._ct); this._ct = setTimeout(() => this.curves(true), 30); return; }
+      this._curveT = now;
+      const k = 1 + c01(this.p.drive + this.p.drive2 * 0.6) * 40, N = 2048, s = new Float32Array(N), q = new Float32Array(N);
+      const norm = Math.tanh(k);
+      const steps = this.p.texture < 0.02 ? 0 : Math.round(Math.pow(2, 9 - this.p.texture * 7.5));
+      for (let i = 0; i < N; i++) {
+        const x = i / (N - 1) * 2 - 1;
+        s[i] = Math.tanh(k * x) / norm;
+        q[i] = steps ? Math.round(x * steps) / steps : x;
+      }
+      this.shaper.curve = s; this.crusher.curve = q;
+    }
+    setFilter() {
+      const t = this.ctx.currentTime;
+      this.filter.frequency.setTargetAtTime(60 * Math.pow(2, this.p.cutoff * 8.5), t, 0.01);
+      this.filter.Q.setTargetAtTime(0.5 + this.p.reso * 17, t, 0.02);
+    }
+    fmDepth() { return this.preset.index * (0.15 + this.p.fm * 3 + this.p.fm2 * 3); }
+    setParam(name, v) {
+      this.p[name] = v;
+      if (!this.ctx) return;
+      if (name === "drive" || name === "drive2" || name === "texture") this.curves();
+      else if (name === "cutoff" || name === "reso") this.setFilter();
+      else if (name === "reverb") this.revSend.gain.setTargetAtTime(v * 0.9, this.ctx.currentTime, 0.05);
+      else if (name === "fm" || name === "fm2") for (const vo of this.voices.values()) vo.updateFm();
+      else if (name === "noise") for (const vo of this.voices.values()) vo.updateNoise();
+      else if (name === "drone") { const d = this.drums.get(45); if (d && d.press) d.press(v); }
+    }
+    setVolume(v) { this.volume = v; if (this.master) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); }
+    setPreset(key) { this.preset = PRESETS[key] || PRESETS.acier; }
+    level() {
+      if (!this.analyser) return 0;
+      const a = new Float32Array(this.analyser.fftSize); this.analyser.getFloatTimeDomainData(a);
+      let s = 0; for (const x of a) s += x * x; return Math.sqrt(s / a.length);
+    }
+    latency() { return this.ctx ? Math.round(((this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0)) * 1000) : null; }
+
+    // ------------------------------------------------------------ entree MIDI
+    midi(m) {
+      if (!this.on || !this.ctx) return;
+      const st = m[0] & 0xF0, ch = (m[0] & 15) + 1;
+      if (ch === 10) {
+        if (st === 0x90) this.drumOn(m[1], m[2] / 127);
+        else if (st === 0x80) this.drumOff(m[1]);
+        else if (st === 0xA0) { const d = this.drums.get(m[1]); if (d && d.press) d.press(m[2] / 127); }
+        else if (st === 0xB0 && m[1] === 29) this.setParam("drone", m[2] / 127);
+        return;
+      }
+      if (st === 0xB0 && ch === 1 && CC_MAP[m[1]]) { this.setParam(CC_MAP[m[1]][0], m[2] / 127); return; }
+      if (st === 0x90) this.noteOn(ch, m[1], m[2] / 127);
+      else if (st === 0x80) this.noteOff(ch, m[1]);
+      else if (st === 0xE0) {
+        const semis = ((m[1] | (m[2] << 7)) - 8192) / 8192 * this.bend; this.chPB.set(ch, semis);
+        for (const v of this.voices.values()) if (v.ch === ch) v.setBend(semis);
+      } else if (st === 0xB0 && m[1] === 74) {
+        this.chTimbre.set(ch, m[2] / 127);
+        for (const v of this.voices.values()) if (v.ch === ch) v.setTimbre(m[2] / 127);
+      } else if (st === 0xD0) {
+        this.chPress.set(ch, m[1] / 127);              // channel pressure : 2 octets seulement
+        for (const v of this.voices.values()) if (v.ch === ch) v.setPressure(m[1] / 127);
+      } else if (st === 0xA0) { const v = this.voices.get(ch + ":" + m[1]); if (v) v.setPressure(m[2] / 127); }
+    }
+    noteOn(ch, note, vel) {
+      const key = ch + ":" + note; if (this.voices.has(key)) this.voices.get(key).release();
+      if (this.voices.size >= 12) { const [k, v] = this.voices.entries().next().value; v.release(); this.voices.delete(k); }
+      const v = new Voice(this, ch, note, vel); this.voices.set(key, v);
+    }
+    noteOff(ch, note) { const k = ch + ":" + note, v = this.voices.get(k); if (v) { v.release(); this.voices.delete(k); } }
+    panic() {
+      for (const v of this.voices.values()) v.release(0.05); this.voices.clear();
+      for (const d of this.drums.values()) if (d.off) d.off(0.05); this.drums.clear();
+    }
+
+    // ------------------------------------------------------------ batterie
+    env(gainNode, t, peak, decay, attack = 0.001) {
+      gainNode.gain.setValueAtTime(0, t); gainNode.gain.linearRampToValueAtTime(peak, t + attack);
+      gainNode.gain.setTargetAtTime(0, t + attack, decay / 4);
+    }
+    noise(t, dur, type, freq, Q, peak, decay, dest = this.drumBus) {
+      const ctx = this.ctx, src = ctx.createBufferSource(); src.buffer = this.noiseBuf;
+      const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = Q;
+      const g = ctx.createGain(); this.env(g, t, peak, decay);
+      src.connect(f).connect(g).connect(dest); src.start(t, Math.random() * 1.5); src.stop(t + dur);
+      return g;
+    }
+    tone(t, type, f0, f1, glide, peak, decay, dest = this.drumBus) {
+      const ctx = this.ctx, o = ctx.createOscillator(); o.type = type;
+      o.frequency.setValueAtTime(f0, t); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + glide);
+      const g = ctx.createGain(); this.env(g, t, peak, decay);
+      o.connect(g).connect(dest); o.start(t); o.stop(t + decay * 2.5 + 0.05);
+      return g;
+    }
+    drumOn(note, v) {
+      const t = this.ctx.currentTime + 0.002, a = 0.25 + 0.75 * v;
+      switch (note) {
+        case 36:                                       // kick : sinus qui plonge + clic
+          this.tone(t, "sine", 170, 42, 0.11, a, 0.55);
+          this.noise(t, 0.02, "highpass", 2500, 0.7, a * 0.35, 0.008); break;
+        case 38:                                       // snare : corps + bruit
+          this.tone(t, "triangle", 210, 180, 0.05, a * 0.5, 0.12);
+          this.noise(t, 0.35, "bandpass", 2800, 0.6, a * 0.8, 0.22);
+          this.noise(t, 0.2, "highpass", 6000, 0.7, a * 0.3, 0.1); break;
+        case 40: case 41: this.metal(note, t, a); break;
+        case 42: case 43: this.stones(t, a, note === 43 ? 1.35 : 1); break;
+        case 44:                                       // impact : grave + bruit long + reverb
+          this.tone(t, "sine", 62, 30, 1.0, a, 1.4);
+          this.noise(t, 1.5, "lowpass", 900, 0.8, a * 0.7, 1.1);
+          this.noise(t, 0.05, "bandpass", 1800, 2, a * 0.6, 0.03); break;
+        case 45: this.droneOn(t, a); break;
+        default: this.stones(t, a, 0.7 + (note % 12) / 10);
+      }
+    }
+    drumOff(note) { const d = this.drums.get(note); if (d && d.off) { d.off(); this.drums.delete(note); } }
+    metal(note, t, a) {                                // cloche FM inharmonique, tenue par la pression
+      const ctx = this.ctx, f = note === 40 ? 523 : 741;
+      const car = ctx.createOscillator(), mod = ctx.createOscillator(), mod2 = ctx.createOscillator();
+      mod.frequency.value = f * 1.414; mod2.frequency.value = f * 2.76; car.frequency.value = f;
+      const mi = ctx.createGain(), mi2 = ctx.createGain();
+      mi.gain.setValueAtTime(f * 3.2, t); mi.gain.setTargetAtTime(f * 0.6, t, 0.25);
+      mi2.gain.setValueAtTime(f * 1.5, t); mi2.gain.setTargetAtTime(0, t, 0.1);
+      mod.connect(mi).connect(car.frequency); mod2.connect(mi2).connect(car.frequency);
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 400;
+      const g = ctx.createGain(); this.env(g, t, a * 0.45, 1.6);
+      car.connect(hp).connect(g).connect(this.drumBus);
+      [car, mod, mod2].forEach(o => o.start(t));
+      const stop = (rel = 0.6) => { const n = ctx.currentTime; g.gain.cancelScheduledValues(n); g.gain.setTargetAtTime(0, n, rel / 4); [car, mod, mod2].forEach(o => o.stop(n + rel * 2)); };
+      const old = this.drums.get(note); if (old && old.off) old.off(0.05);
+      this.drums.set(note, { off: stop, press: p => { const n = ctx.currentTime; g.gain.cancelScheduledValues(n); g.gain.setTargetAtTime(a * 0.45 * Math.max(p, 0.05), n, 0.05); } });
+    }
+    stones(t, a, pitch) {                              // pierres sur beton mouille : micro-impacts + grave + chuintement
+      const hits = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < hits; i++) {
+        const ti = t + (i ? Math.random() * 0.035 : 0);
+        this.noise(ti, 0.06, "bandpass", (1300 + Math.random() * 3000) * pitch, 3 + Math.random() * 6, a * (i ? 0.35 + Math.random() * 0.4 : 0.9), 0.015 + Math.random() * 0.02);
+      }
+      this.tone(t, "sine", 95 * pitch, 58 * pitch, 0.06, a * 0.45, 0.07);
+      this.noise(t + 0.01, 0.25, "highpass", 5000, 0.5, a * 0.12, 0.12);
+    }
+    droneOn(t, a) {
+      const ctx = this.ctx, f = mtof(28), oscs = [], lp = ctx.createBiquadFilter(), g = ctx.createGain();
+      lp.type = "lowpass"; lp.Q.value = 4; lp.frequency.value = 180 + this.p.drone * 2500;
+      [[1, -7], [1, 6], [1.5, 0], [2, 3]].forEach(([r, det]) => {
+        const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = f * r; o.detune.value = det; o.connect(lp); o.start(t); oscs.push(o);
+      });
+      g.gain.setValueAtTime(0, t); g.gain.setTargetAtTime(a * 0.35, t, 0.4);
+      lp.connect(g).connect(this.drumBus);
+      const old = this.drums.get(45); if (old && old.off) old.off(0.1);
+      this.drums.set(45, {
+        off: (rel = 2.5) => { const n = ctx.currentTime; g.gain.cancelScheduledValues(n); g.gain.setTargetAtTime(0, n, rel / 4); oscs.forEach(o => o.stop(n + rel * 2)); },
+        press: p => { const n = ctx.currentTime; lp.frequency.setTargetAtTime(180 + p * 2500, n, 0.05); g.gain.setTargetAtTime(a * (0.3 + p * 0.25), n, 0.08); },
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ voix FM (une par note)
+  class Voice {
+    constructor(s, ch, note, vel) {
+      const ctx = s.ctx, t = ctx.currentTime + 0.002, p = s.preset;
+      Object.assign(this, { s, ch, note, p, f: mtof(note), amp: 0.25 + 0.75 * vel, press: s.chPress.get(ch) || 0 });
+      this.car = ctx.createOscillator(); this.car.type = p.wave; this.car.frequency.value = this.f;
+      this.mod = ctx.createOscillator(); this.mod.frequency.value = this.f * p.ratio;
+      this.idx = ctx.createGain(); this.mod.connect(this.idx).connect(this.car.frequency);   // FM a travers zero si l'index depasse 1
+      this.lp = ctx.createBiquadFilter(); this.lp.type = "lowpass"; this.lp.Q.value = 2;
+      this.vca = ctx.createGain(); this.vca.gain.value = 0;
+      this.nz = ctx.createBufferSource(); this.nz.buffer = s.noiseBuf; this.nz.loop = true;
+      this.nzf = ctx.createBiquadFilter(); this.nzf.type = "bandpass"; this.nzf.frequency.value = Math.min(this.f * 4, 9000); this.nzf.Q.value = 1.5;
+      this.nzg = ctx.createGain();
+      this.car.connect(this.lp); this.nz.connect(this.nzf).connect(this.nzg).connect(this.lp);
+      this.lp.connect(this.vca).connect(s.synthBus);
+      this.updateFm(true); this.updateNoise(true); this.setTimbre(s.chTimbre.get(ch) ?? 0.6, true);
+      if (ch !== 1 && s.chPB.has(ch)) this.setBend(s.chPB.get(ch), true);
+      const peak = this.level();
+      this.vca.gain.setValueAtTime(0, t); this.vca.gain.linearRampToValueAtTime(peak, t + p.attack);
+      this.vca.gain.setTargetAtTime(peak * p.sustain, t + p.attack, p.decay / 3);
+      [this.car, this.mod, this.nz].forEach(o => o.start(t));
+    }
+    level() { return this.amp * (0.6 + 0.4 * this.press); }
+    updateFm(now) {
+      const d = this.f * this.p.ratio * this.s.fmDepth() * (1 + this.press * 1.5), t = this.s.ctx.currentTime;
+      if (now) this.idx.gain.value = d; else this.idx.gain.setTargetAtTime(d, t, 0.02);
+    }
+    updateNoise(now) { const v = this.s.p.noise * 0.5; if (now) this.nzg.gain.value = v; else this.nzg.gain.setTargetAtTime(v, this.s.ctx.currentTime, 0.03); }
+    setBend(semis, now) {
+      const t = this.s.ctx.currentTime;
+      for (const o of [this.car, this.mod]) { if (now) o.detune.value = semis * 100; else o.detune.setTargetAtTime(semis * 100, t, 0.004); }
+    }
+    setTimbre(v, now) {
+      const f = Math.min(this.f * (1.5 + v * 14), 16000);
+      if (now) this.lp.frequency.value = f; else this.lp.frequency.setTargetAtTime(f, this.s.ctx.currentTime, 0.01);
+    }
+    setPressure(v) {
+      this.press = v; this.updateFm();
+      if (!this.released) this.vca.gain.setTargetAtTime(this.level() * Math.max(this.p.sustain, 0.5), this.s.ctx.currentTime, 0.03);
+    }
+    release(rel) {
+      if (this.released) return; this.released = true;
+      const t = this.s.ctx.currentTime, r = rel ?? this.p.release;
+      this.vca.gain.cancelScheduledValues(t); this.vca.gain.setTargetAtTime(0, t, r / 4);
+      [this.car, this.mod, this.nz].forEach(o => o.stop(t + r * 2 + 0.05));
+    }
+  }
+
+  return { Engine, PRESETS, CC_MAP };
+})();
+
+</script>
+<script>
 // ===== Erae Fold : interface (Web MIDI, miroir, editeur, layouts) =====
 {
 const $ = s => document.querySelector(s);
@@ -722,20 +1023,21 @@ if (Store.get("ef.palette", 1) < 3 && layouts[Core.DEFAULT_LAYOUT.name]) {
   }
   Store.set("ef.layouts", layouts); Store.set("ef.palette", 3);
 }
-const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour" }, Store.get("ef.settings", {}));
+const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour", vol: 65, preset: "acier", synthMidi: false }, Store.get("ef.settings", {}));
 const lumToGamma = l => 1 - l / 100 * 0.7, satToK = v => 1 + v / 100 * 1.2;
 const saveAll = () => { Store.set("ef.layouts", layouts); Store.set("ef.current", current); Store.set("ef.settings", settings); };
 
+const synth = new Synth.Engine();
 let access = null, eraeIn = null, eraeOut = null, midiOut = null;
 let mode = "play", selected = -1, needsDraw = true;
 const status = { state: "off", version: null, zone: null };
 
 const engine = new Core.Engine(clone(layouts[current].widgets), {
-  midiOut: m => { if (midiOut) try { midiOut.send(m); } catch { /* port perdu */ } },
+  midiOut: m => { if (midiOut && (!synth.on || settings.synthMidi)) try { midiOut.send(m); } catch { /* port perdu */ } },
   sysex: d => { if (eraeOut) try { eraeOut.send(Core.frame(d)); } catch { /* port perdu */ } },
   rateHz: settings.din ? settings.rate : 0,
   gamma: lumToGamma(settings.lum), sat: satToK(settings.sat), style: settings.style,
-  onMidi: m => logMidi(m),
+  onMidi: m => { logMidi(m); synth.midi(m); },
 });
 const specs = () => layouts[current].widgets;
 
@@ -1127,13 +1429,49 @@ setInterval(() => {
   el.scrollTop = el.scrollHeight; logBuf = [];
 }, 100);
 
+// ------------------------------------------------------------ son interne
+$("#s-preset").innerHTML = Object.entries(Synth.PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join("");
+$("#s-preset").value = settings.preset; synth.setPreset(settings.preset);
+$("#s-vol").value = settings.vol; $("#s-vol-v").textContent = settings.vol + " %"; synth.setVolume(settings.vol / 100);
+$("#s-midi").checked = settings.synthMidi;
+$("#s-map").innerHTML = `<table class="stack"><tbody>` +
+  [["Pads kick, snare, impact", "batterie synthétisée, vélocité = force de frappe"],
+   ["Métal 1 et 2", "cloches FM, la pression les fait tenir"],
+   ["Pierres 1 et 2", "micro-impacts sur béton mouillé, jamais deux fois pareils"],
+   ["Drone", "nappe grave en mi, la pression ouvre le filtre"],
+   ["Clavier", "voix FM : glissé = bend, hauteur dans la case = filtre, pression = FM et volume"]]
+    .concat(Object.entries(Synth.CC_MAP).map(([cc, [, l]]) => ["CC " + cc, l]))
+    .map(([a, b]) => `<tr><td><b>${esc(a)}</b></td><td>${esc(b)}</td></tr>`).join("") + `</tbody></table>`;
+function synthUi() {
+  $("#s-on").textContent = synth.on ? "Couper le son interne" : "Activer le son interne";
+  $("#s-on").classList.toggle("hot", !synth.on);
+  const p = $("#s-lat"), lat = synth.latency();
+  p.className = "pill num " + (!synth.on ? "" : lat > 120 ? "err" : lat > 50 ? "warn" : "ok");
+  p.lastElementChild.textContent = synth.on ? `latence ${lat ?? "?"} ms` : "son coupé";
+}
+$("#s-on").onclick = async () => {
+  if (synth.on) { synth.stop(); synthUi(); return; }
+  try { await synth.start(); engine.panic(); for (const m of engine.snapshot()) synth.midi(m); keepAwake(); }
+  catch (e) { $("#s-lat").lastElementChild.textContent = "audio refusé : " + e.message; return; }
+  synthUi();
+};
+$("#s-vol").oninput = e => { settings.vol = +e.target.value; $("#s-vol-v").textContent = settings.vol + " %"; synth.setVolume(settings.vol / 100); saveAll(); };
+$("#s-preset").onchange = e => { settings.preset = e.target.value; synth.setPreset(settings.preset); saveAll(); };
+$("#s-midi").onchange = e => { settings.synthMidi = e.target.checked; saveAll(); };
+setInterval(() => {
+  if (!synth.on) return;
+  $("#s-meter i").style.width = Math.min(100, synth.level() * 140) + "%";
+  synthUi();
+}, 100);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && synth.on && synth.ctx.state !== "running") synth.ctx.resume(); });
+
 // ------------------------------------------------------------ barre et onglets
 $("#b-connect").onclick = () => {
   if (!access) return connect();
   refreshPorts();
   if (eraeOut) startSession();
 };
-$("#b-panic").onclick = () => { engine.panic(); if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); } };
+$("#b-panic").onclick = () => { engine.panic(); synth.panic(); if (midiOut) for (let c = 0; c < 16; c++) { midiOut.send([0xB0 | c, 123, 0]); midiOut.send([0xB0 | c, 120, 0]); } };
 $("#b-full").onclick = async () => { try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); } catch { /* refuse */ } };
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
@@ -1145,6 +1483,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
 }
 applyLayout(false);
 setStatus("off", "Erae non connectée");
+window.EraeFold = { engine, synth };            // acces console pour le diagnostic
 }
 
 </script>
