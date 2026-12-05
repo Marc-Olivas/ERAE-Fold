@@ -14,8 +14,9 @@
 :root{--bg:#0d0e10;--panel:#16181b;--line:#2a2e33;--ink:#d8dde2;--mute:#8a939c;--rust:#ff5a1f;--blue:#4fc3ff;--ok:#7ddc6f;--warn:#ffb020;
   color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Roboto",sans-serif;overflow:hidden;
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Roboto",sans-serif;overflow-x:hidden;overflow-y:auto;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   -webkit-tap-highlight-color:transparent;user-select:none}
 button,select,input,textarea{font:inherit;color:inherit}
@@ -30,8 +31,8 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
 .num{font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
-#app{display:grid;grid-template-rows:auto auto 1fr;height:100%}
-@media (min-width:1100px){#app{grid-template-columns:minmax(0,1.6fr) minmax(360px,1fr);grid-template-rows:auto 1fr}
+#app{display:grid;grid-template-rows:auto auto auto;min-height:100%}
+@media (min-width:1100px){body{overflow:hidden}#app{height:100%;grid-template-columns:minmax(0,1.6fr) minmax(360px,1fr);grid-template-rows:auto 1fr}
   #bar{grid-column:1/-1}#stage{grid-row:2}#side{grid-row:2}}
 </style>
 </head>
@@ -92,6 +93,7 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
   .trk[data-s=overdub] .main{background:#ffa000;color:#221500;border-color:#ffa000}
   .trk[data-m=true] .main{background:transparent;color:var(--ink)}
   @keyframes blink{50%{opacity:.35}}
+  #sq-rec.rec{background:#ff2a2a;color:#200;border-color:#ff2a2a}
   #lp-bpm{width:84px;text-align:center}
   </style>
   <div id="loop" aria-label="Looper">
@@ -102,6 +104,14 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
       <select id="lp-bars" aria-label="Longueur des boucles" style="width:auto"><option value="1">1 mesure</option><option value="2">2 mesures</option><option value="4">4 mesures</option><option value="8">8 mesures</option></select>
       <label class="c"><input type="checkbox" id="lp-metro"> Métronome</label>
       <label class="c"><input type="checkbox" id="lp-ctl"> Boucler XY et faders</label>
+      <label class="c"><input type="checkbox" id="lp-quant"> Caler sur la double croche</label>
+    </div>
+    <div class="row" id="sq" hidden>
+      <span class="note"><b>Séquenceur</b></span>
+      <button id="sq-rec">REC grille</button>
+      <select id="sq-len" aria-label="Longueur du motif" style="width:auto"><option value="16">Motif 1 mesure</option><option value="32">Motif 2 mesures</option></select>
+      <label class="f" style="flex:1;min-width:160px">Swing : <span id="sq-swing-v" class="num">0 %</span><input type="range" id="sq-swing" min="0" max="60" step="5" value="0"></label>
+      <button id="sq-clear">Effacer le motif</button>
     </div>
     <div id="lp-bar"><i></i></div>
     <div id="lp-tracks"></div>
@@ -109,7 +119,8 @@ textarea{font-family:ui-monospace,monospace;font-size:13px;min-height:240px;user
 </section>
 
 <style>
-#side{display:flex;flex-direction:column;overflow:hidden;background:var(--panel)}
+#side{display:flex;flex-direction:column;background:var(--panel);min-height:60vh}
+@media (min-width:1100px){#side{overflow:hidden;min-height:0}}
 #tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--line);overflow-x:auto}
 #tabs button{border-radius:8px 8px 0 0;border-bottom:0;background:transparent;color:var(--mute)}
 #tabs button[aria-selected=true]{background:var(--bg);color:var(--ink);border-color:var(--line)}
@@ -226,6 +237,15 @@ label.c{display:flex;gap:10px;align-items:center;min-height:44px}
     <ol>
       <li>MIDI A vers le <b>SPD-S</b> : pads sur le canal 10, notes 36 à 45. Assigne tes samples à ces notes dans le SPD-S.</li>
       <li>MIDI B vers un synthé : XY et faders sur le canal 1 (CC 20 à 29), clavier en MPE canaux 2 à 9, ou en mode « poly » sur un seul canal si le synthé ne gère pas le MPE.</li>
+    </ol>
+    <h2>Groovebox</h2>
+    <ol>
+      <li>Onglet <b>Layouts</b> : choisis « Groovebox ». La grille occupe le haut de la surface : 16 pas, une rangée par son (kick en bas, drone en haut).</li>
+      <li>Touche une case pour poser ou retirer un pas. Appuie fort pour un accent (case plus lumineuse).</li>
+      <li>Bouton <b>lecture</b> vert sur la surface (ou Lecture sur le Fold). La colonne blanche montre où en est le motif.</li>
+      <li>Bouton <b>rec</b> rouge : joue sur les pads du bas, chaque frappe se range sur le pas le plus proche.</li>
+      <li>Sur le Fold : motif de 1 ou 2 mesures, swing, effacement. En 2 mesures, le bouton <b>page</b> orange bascule la mesure affichée.</li>
+      <li>Le motif est enregistré avec le layout. Les boucles du looper restent synchronisées avec lui.</li>
     </ol>
     <h2>Si ça coince</h2>
     <ol>
@@ -631,7 +651,7 @@ const Core = (() => {
       this.tracks = Array.from({ length: opts.tracks ?? 4 }, () => this.blank());
       this.poolUsed = new Set();
     }
-    blank() { return { state: "empty", events: [], muted: false, chMap: new Map(), sounding: new Map(), held: new Map(), recFrom: 0, recTo: 0 }; }
+    blank() { return { state: "empty", events: [], muted: false, chMap: new Map(), sounding: new Map(), held: new Map(), shift: new Map(), recFrom: 0, recTo: 0 }; }
     get beats() { return this.bars * 4; }
     beat(now) { return this.running ? this.beat0 + (now - this.t0) * this.bpm / 60 : this.beat0; }
     pos(now) { const b = this.beat(now); return ((b % this.beats) + this.beats) % this.beats; }
@@ -654,10 +674,18 @@ const Core = (() => {
       for (const tr of this.tracks) {
         if (tr.state !== "rec" && tr.state !== "overdub") continue;
         if (tr.state === "rec" && b < tr.recFrom) continue;
-        const st = m[0] & 0xF0, key = (m[0] & 15) + ":" + m[1];
+        const st = m[0] & 0xF0, key = (m[0] & 15) + ":" + m[1], L = this.beats, mod = x => ((x % L) + L) % L;
+        let at = b;
+        if (this.quantize && st === 0x90) {                 // note calee sur la double croche la plus proche
+          const d = Math.round(b * 4) / 4 - b; tr.shift.set(key, d); at = b + d;
+          for (let k = tr.events.length - 1; k >= 0; k--) {  // ses reglages MPE juste avant la suivent
+            const e = tr.events[k]; if (b - e.at > 0.03) break;
+            if ((e.m[0] & 15) === (m[0] & 15) && (e.m[0] & 0xF0) !== 0x90) { e.at += d; e.p = mod(e.at); }
+          }
+        } else if (st === 0x80 && tr.shift.has(key)) { at = b + tr.shift.get(key); tr.shift.delete(key); }
         if (st === 0x90) tr.held.set(key, m);
         if (st === 0x80) tr.held.delete(key);
-        tr.events.push({ p: ((b % this.beats) + this.beats) % this.beats, m: m.slice(), at: b });
+        tr.events.push({ p: mod(at), m: m.slice(), at });
       }
     }
     closeRec(tr, now) {                                    // notes encore tenues : on les referme juste avant la fin
@@ -684,7 +712,7 @@ const Core = (() => {
     mute(i) { const tr = this.tracks[i]; tr.muted = !tr.muted; return tr.muted ? this.silence(tr) : []; }
     clear(i) {
       const o = this.silence(this.tracks[i]); this.tracks[i] = this.blank();
-      if (this.tracks.every(x => x.state === "empty")) { this.running = false; this.beat0 = 0; }
+      if (this.tracks.every(x => x.state === "empty") && !this.keep) { this.running = false; this.beat0 = 0; }
       return o;
     }
     silence(tr) {
@@ -707,7 +735,7 @@ const Core = (() => {
     tick(now) {
       if (!this.running) return [];
       const b = this.beat(now); let o = [];
-      const prev = this.lastTick < 0 ? b - 1e-9 : this.lastTick; this.lastTick = b;
+      const prev = this.lastTick < 0 || b - this.lastTick > 1 ? b - 1e-9 : this.lastTick; this.lastTick = b;   // pas de rafale apres une pause
       if (this.onBeat && Math.floor(b) !== Math.floor(prev)) this.onBeat(Math.floor(b) % this.beats, Math.floor(b) % 4 === 0);
       for (const tr of this.tracks) {
         if (tr.state === "armed" && b >= tr.recFrom) tr.state = "rec";
@@ -759,7 +787,113 @@ const Core = (() => {
   }
   const LOOP_STATE = { empty: "vide", armed: "attend la mesure", rec: "enregistre", play: "joue", overdub: "superpose" };
 
-  const REGISTRY = { pad: Pad, fader: Fader, xy: XY, mpe_keys: Keys, loop: LoopButton };
+
+  // ---------------------------------------------------------------- sequenceur pas a pas (mode groovebox)
+  class Sequencer {
+    constructor() { this.rows = []; this.length = 16; this.swing = 0; this.grid = []; this.rec = false; this.page = 0; this.follow = true; this.skip = new Set(); this.offs = []; this.cur = -1; }
+    configure(rows, pattern) {
+      this.rows = rows;
+      const p = pattern || {};
+      this.length = p.length === 32 ? 32 : 16; this.swing = p.swing ?? 0;
+      this.grid = rows.map((_, r) => Array.from({ length: 32 }, (_, s) => (p.grid && p.grid[r] && p.grid[r][s]) || 0));
+    }
+    pattern() { return { length: this.length, swing: this.swing, grid: this.grid.map(r => r.slice()) }; }
+    trig(k) { return k * 0.25 + (k % 2 ? this.swing * 0.125 : 0); }        // instant du pas k, en temps
+    tick(prev, b) {
+      const o = [];
+      for (let i = this.offs.length - 1; i >= 0; i--) if (this.offs[i].at <= b) { o.push(this.offs[i].m); this.offs.splice(i, 1); }
+      if (!this.rows.length) return o;
+      for (let k = Math.floor(prev * 4) - 1; k <= Math.floor(b * 4) + 1; k++) {
+        const t = this.trig(k); if (!(t > prev && t <= b) || k < 0) continue;
+        const s = k % this.length; this.cur = s;
+        if (this.follow && this.length === 32) this.page = s >> 4;
+        this.rows.forEach((row, r) => {
+          const v = this.grid[r][s], key = r + ":" + k;
+          if (this.skip.has(key)) { this.skip.delete(key); return; }
+          if (!v) return;
+          o.push([0x90 | (row.channel - 1), row.note, v]);
+          this.offs.push({ at: t + 0.2, m: [0x80 | (row.channel - 1), row.note, 0] });
+        });
+      }
+      return o;
+    }
+    stop() { const o = this.offs.map(x => x.m); this.offs = []; this.cur = -1; this.skip.clear(); return o; }
+    toggle(r, s, vel) { this.grid[r][s] = this.grid[r][s] ? 0 : vel; }
+    recordHit(m, b) {                                     // frappe en direct -> pas le plus proche
+      const st = m[0] & 0xF0; if (!this.rec || st !== 0x90) return false;
+      const r = this.rows.findIndex(x => x.note === m[1] && x.channel === (m[0] & 15) + 1); if (r < 0) return false;
+      let k = Math.round(b * 4); if (Math.abs(this.trig(k) - b) > Math.abs(this.trig(k + 1) - b)) k++;
+      this.grid[r][k % this.length] = m[2];
+      if (this.trig(k) > b) this.skip.add(r + ":" + k);          // deja jouee en direct : pas de doublon
+      return true;
+    }
+    clear() { this.grid.forEach(r => r.fill(0)); }
+  }
+
+  class Steps extends Widget {                           // grille du sequenceur, posee sur la surface
+    constructor(s) {
+      super(s); this.cw = s.cell_w ?? 2; this.chh = s.cell_h ?? 2; this.rowsSpec = s.rows || [];
+      this.cols = Math.floor(this.w / this.cw); this.nrows = Math.min(this.rowsSpec.length, Math.floor(this.h / this.chh)); this.lastCur = -2;
+    }
+    seq() { return this.engine && this.engine.seq; }
+    touch(ev) {
+      const sq = this.seq(); if (!sq || ev.action !== CLICK) return [];
+      const c = Math.floor((Math.floor(ev.x) - this.x) / this.cw), r = Math.floor((Math.floor(ev.y) - this.y) / this.chh);
+      if (c < 0 || c >= this.cols || r < 0 || r >= this.nrows) return [];
+      const s = sq.page * 16 + c; if (s >= sq.length) return [];
+      sq.toggle(r, s, ev.z > 0.55 ? 127 : 96); this.dirty = true;
+      if (this.engine.onPattern) this.engine.onPattern();
+      const row = sq.rows[r];
+      return sq.grid[r][s] && !(this.engine.looper && this.engine.looper.running)
+        ? [[0x90 | (row.channel - 1), row.note, sq.grid[r][s]], [0x80 | (row.channel - 1), row.note, 0]] : [];
+    }
+    tick() { const sq = this.seq(); if (sq && sq.cur !== this.lastCur) { this.lastCur = sq.cur; this.dirty = true; } return []; }
+    info() { const sq = this.seq(); return sq ? `${sq.length / 16} mesure${sq.length > 16 ? "s" : ""}, page ${sq.page + 1}${sq.rec ? ", REC" : ""}` : ""; }
+    active() { return false; }
+    render(cv) {
+      const sq = this.seq(); cv.fill(this.x, this.y, this.w, this.h, OFF); if (!sq) return;
+      for (let r = 0; r < this.nrows; r++) {
+        const col = rgb(sq.rows[r].color || "#ffffff");
+        for (let c = 0; c < this.cols; c++) {
+          const s = sq.page * 16 + c, x0 = this.x + c * this.cw, y0 = this.y + r * this.chh, v = s < sq.length ? sq.grid[r][s] : 0;
+          const head = s === sq.cur;
+          if (s >= sq.length) continue;
+          if (v) cv.fill(x0, y0, this.cw, this.chh, head ? [255, 255, 255] : dim(col, v > 110 ? 1 : 0.7));
+          else if (head) cv.fill(x0, y0, this.cw, 1, [255, 255, 255]);
+          else cv.fill(x0, y0, 1, 1, c % 4 === 0 ? dim([255, 255, 255], 0.7) : dim(col, 0.6));
+        }
+      }
+    }
+  }
+
+  class Transport extends Widget {                       // lecture, enregistrement, page du motif
+    constructor(s) { super(s); this.action = s.action || "play"; this.last = ""; }
+    touch(ev, now) {
+      if (ev.action !== CLICK || !this.engine) return [];
+      this.dirty = true;
+      return this.engine.transport(this.action, now);
+    }
+    tick() {
+      const e = this.engine; if (!e) return [];
+      const k = [e.looper && e.looper.running, e.seq && e.seq.rec, e.seq && e.seq.page, e.seq && e.seq.length].join();
+      if (k !== this.last) { this.last = k; this.dirty = true; } return [];
+    }
+    info() { return { play: "lecture / stop", rec: "enregistrement dans la grille", page: "mesure affichée" }[this.action] || ""; }
+    render(cv) {
+      const e = this.engine, run = !!(e && e.looper && e.looper.running), sq = e && e.seq;
+      if (this.action === "play") run ? cv.fill(this.x, this.y, this.w, this.h, [0, 255, 120]) : outline(cv, this.x, this.y, this.w, this.h, [0, 255, 120]);
+      else if (this.action === "rec") sq && sq.rec ? cv.fill(this.x, this.y, this.w, this.h, [255, 30, 30]) : outline(cv, this.x, this.y, this.w, this.h, [255, 30, 30]);
+      else {
+        const half = Math.floor(this.w / 2);
+        cv.fill(this.x, this.y, this.w, this.h, OFF);
+        const on = [255, 160, 0], two = sq && sq.length === 32;
+        (sq && sq.page === 0 ? cv.fill.bind(cv) : (x, y, w, h, c) => outline(cv, x, y, w, h, c))(this.x, this.y, half, this.h, on);
+        if (two) (sq.page === 1 ? cv.fill.bind(cv) : (x, y, w, h, c) => outline(cv, x, y, w, h, c))(this.x + this.w - half, this.y, half, this.h, on);
+      }
+    }
+  }
+
+  const REGISTRY = { pad: Pad, fader: Fader, xy: XY, mpe_keys: Keys, loop: LoopButton, steps: Steps, transport: Transport };
   function build(spec) {
     const C = REGISTRY[spec.type];
     if (!C) throw new Error(`type de widget inconnu : ${spec.type}`);
@@ -842,8 +976,23 @@ const Core = (() => {
     emit(msgs, now) {
       for (const m of msgs) {
         this.out.push(m); if (this.onMidi) this.onMidi(m);
-        if (this.looper && now !== undefined) this.looper.record(m, now);
+        if (this.looper && now !== undefined) {
+          if (this.seq && this.looper.running && this.seq.recordHit(m, this.looper.beat(now))) { this.markSteps(); if (this.onPattern) this.onPattern(); }
+          else this.looper.record(m, now);
+        }
       }
+    }
+    markSteps() { for (const w of this.widgets) if (w instanceof Steps) w.dirty = true; }
+    transport(action, now) {                      // commandes communes au Fold et a la surface
+      const lp = this.looper, sq = this.seq; if (!lp) return [];
+      let o = [];
+      if (action === "play") {
+        if (lp.running) { o = o.concat(lp.stop(now)); if (sq) o = o.concat(sq.stop()); lp.keep = false; this.markSteps(); }
+        else { lp.start(now); lp.keep = !!(sq && sq.rows.length); this.prevBeat = 0; }
+      } else if (action === "rec" && sq) { sq.rec = !sq.rec; if (sq.rec && !lp.running) { lp.start(now); lp.keep = true; this.prevBeat = 0; } }
+      else if (action === "page" && sq) { if (sq.length === 32) { sq.page = 1 - sq.page; sq.follow = false; } this.markSteps(); }
+      this.emitLoop(o, now);
+      return [];
     }
     emitLoop(msgs, now) {                         // relecture : pas re-enregistree, fait clignoter les pads
       for (const m of msgs) {
@@ -856,7 +1005,14 @@ const Core = (() => {
       let o = []; for (const w of this.widgets) o = o.concat(w.tick(now));
       this.emit(o, now);
       for (const w of this.widgets) if (w.flash && now > w.flash) { w.flash = 0; w.dirty = true; }
-      if (this.looper) this.emitLoop(this.looper.tick(now), now);
+      if (this.looper) {
+        this.emitLoop(this.looper.tick(now), now);
+        if (this.seq) {
+          const b = this.looper.running ? this.looper.beat(now) : null;
+          if (b !== null) { const pv = this.prevBeat ?? b - 1e-9; this.emitLoop(this.seq.tick(b - pv > 1 ? b - 1e-9 : pv, b), now); this.prevBeat = b; }
+          else if (this.seq.offs.length) this.emitLoop(this.seq.stop(), now);
+        }
+      }
       this.out.flush(now);
     }
     render() {
@@ -909,9 +1065,32 @@ const Core = (() => {
     ],
   };
 
+
+  const GROOVE_ROWS = [                                 // de bas en haut
+    { label: "kick", note: 36, channel: 10, color: "#ff1a1a" }, { label: "snare", note: 38, channel: 10, color: "#ffa000" },
+    { label: "pierre 1", note: 42, channel: 10, color: "#ff6a00" }, { label: "pierre 2", note: 43, channel: 10, color: "#ff6a00" },
+    { label: "métal 1", note: 40, channel: 10, color: "#00c8ff" }, { label: "métal 2", note: 41, channel: 10, color: "#00c8ff" },
+    { label: "impact", note: 44, channel: 10, color: "#ffffff" }, { label: "drone", note: 45, channel: 10, color: "#7a3cff" },
+  ];
+  const GROOVEBOX_LAYOUT = {
+    name: "Groovebox",
+    pattern: { length: 16, swing: 0, grid: [[127, 0, 0, 0, 96, 0, 0, 0, 127, 0, 0, 0, 96, 0, 0, 0], [0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0],
+      [0, 0, 96, 0, 0, 0, 96, 96, 0, 0, 96, 0, 0, 0, 0, 96]] },
+    widgets: [
+      { type: "steps", label: "séquenceur", x: 0, y: 8, w: 32, h: 16, cell_w: 2, cell_h: 2, rows: GROOVE_ROWS },
+      ...GROOVE_ROWS.map((r, i) => ({ type: "pad", label: r.label, x: i * 4, y: 0, w: 4, h: 6, note: r.note, channel: 10, color: r.color,
+        ...(r.label.startsWith("métal") ? { pressure: "poly" } : {}), ...(r.label === "drone" ? { pressure: "cc", pressure_cc: 29 } : {}) })),
+      { type: "transport", label: "lecture", action: "play", x: 33, y: 20, w: 4, h: 4 },
+      { type: "transport", label: "rec", action: "rec", x: 38, y: 20, w: 4, h: 4 },
+      { type: "transport", label: "page", action: "page", x: 33, y: 16, w: 9, h: 3 },
+      { type: "xy", label: "drive / filtre", x: 33, y: 7, w: 9, h: 8, cc_x: 20, cc_y: 21, cc_z: 22, channel: 1, color: "#00c8ff" },
+      { type: "fader", label: "FM", x: 33, y: 3, w: 9, h: 3, cc: 23, channel: 1, color: "#00ff9c" },
+      { type: "fader", label: "reverb", x: 33, y: 0, w: 9, h: 3, cc: 28, channel: 1, color: "#7a3cff" },
+    ],
+  };
   return {
     HEADER, SW, SH, DEFAULT_PREFIX, CLICK, SLIDE, RELEASE, bitize7, unbitize7, checksum, P, frame, hex, parse, encodeFinger,
-    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE,
+    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE, Sequencer, GROOVEBOX_LAYOUT,
   };
 })();
 if (typeof module !== "undefined") module.exports = Core;
@@ -1226,7 +1405,11 @@ if (Store.get("ef.palette", 1) < 3 && layouts[Core.DEFAULT_LAYOUT.name]) {
   }
   Store.set("ef.layouts", layouts); Store.set("ef.palette", 4);
 }
-const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour", vol: 65, preset: "acier", synthMidi: false, bpm: 120, bars: 2, metro: true, loopCtl: false }, Store.get("ef.settings", {}));
+if (!Store.get("ef.gb", 0)) {                       // layout Groovebox fourni une fois
+  if (!layouts[Core.GROOVEBOX_LAYOUT.name]) layouts[Core.GROOVEBOX_LAYOUT.name] = clone(Core.GROOVEBOX_LAYOUT);
+  Store.set("ef.layouts", layouts); Store.set("ef.gb", 1);
+}
+const settings = Object.assign({ din: true, rate: 60, midi: "__erae__", inId: "", outId: "", lum: 60, sat: 50, style: "contour", vol: 65, preset: "acier", synthMidi: false, bpm: 120, bars: 2, metro: true, loopCtl: false, quant: true }, Store.get("ef.settings", {}));
 const lumToGamma = l => 1 - l / 100 * 0.7, satToK = v => 1 + v / 100 * 1.2;
 const saveAll = () => { Store.set("ef.layouts", layouts); Store.set("ef.current", current); Store.set("ef.settings", settings); };
 
@@ -1244,10 +1427,22 @@ const engine = new Core.Engine(clone(layouts[current].widgets), {
 });
 const specs = () => layouts[current].widgets;
 const looper = engine.looper = new Core.Looper({ bpm: settings.bpm, bars: settings.bars, loopControls: settings.loopCtl });
+looper.quantize = settings.quant;
+let seqKey = "";
+function syncSeq() {                                   // le sequenceur suit la grille du layout actif
+  const st = specs().find(w => w.type === "steps");
+  if (!st) { if (engine.seq) engine.emitLoop(engine.seq.stop(), now()); engine.seq = null; seqKey = ""; looper.keep = false; return; }
+  const key = current + JSON.stringify(st.rows);
+  if (!engine.seq) engine.seq = new Core.Sequencer();
+  if (key !== seqKey) { engine.seq.configure(st.rows, layouts[current].pattern); seqKey = key; }
+  engine.markSteps();
+}
+let patTimer = null;
+engine.onPattern = () => { clearTimeout(patTimer); patTimer = setTimeout(() => { if (engine.seq) { layouts[current].pattern = engine.seq.pattern(); saveAll(); renderLayoutsJson(); } }, 400); };
 looper.onBeat = (b, bar) => { if (settings.metro) synth.click(bar); };
 
 function applyLayout(keepSel = true) {
-  try { engine.load(clone(specs())); }
+  try { engine.load(clone(specs())); syncSeq(); }
   catch (e) { $("#warn").textContent = e.message; return false; }
   if (!keepSel || selected >= specs().length) selected = -1;
   const w = Core.checkLayout(engine.widgets);
@@ -1422,7 +1617,7 @@ function draw() {
     }
     ctx.font = `700 ${fs}px system-ui,sans-serif`; ctx.textBaseline = "top";
     ctx.fillStyle = "rgba(0,0,0,.55)"; const t = w.label, tw = ctx.measureText(t).width;
-    if (tw < ww - 6) {
+    if (tw < ww - 6 && w.spec.type !== "steps") {
       ctx.fillRect(x + 4, y + 4, tw + 8, fs + 6); ctx.fillStyle = "#fff"; ctx.fillText(t, x + 8, y + 7);
       if ((w.active && w.active()) || sel) {
         const info = w.info(); ctx.font = `500 ${fs * 0.85}px system-ui,sans-serif`;
@@ -1487,11 +1682,13 @@ const FIELDS = {
     ["velocity_gain", "num", "Gain vélocité"], ["velocity_curve", "num", "Courbe vélocité"]],
   fader: [["cc", "int", "CC"], ["channel", "int", "Canal"], ["hires", "bool", "CC 14 bits"]],
   loop: [["track", "int", "Piste (1 à 4)"]],
+  transport: [["action", "sel:play|rec|page", "Fonction"]],
+  steps: [["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"]],
   xy: [["cc_x", "int", "CC X"], ["cc_y", "int", "CC Y"], ["cc_z", "int", "CC pression"], ["channel", "int", "Canal"], ["z_gain", "num", "Gain pression"], ["hires", "bool", "CC 14 bits"]],
   mpe_keys: [["mode", "sel:mpe|poly", "Mode"], ["root", "int", "Note racine"], ["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"],
     ["row_interval", "int", "Intervalle rangées"], ["ch_lo", "int", "MPE 1er canal"], ["ch_hi", "int", "MPE dernier canal"], ["channel", "int", "Canal (poly)"], ["bend_range", "int", "Bend ±"]],
 };
-const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier", loop: "Boucle" };
+const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier", loop: "Boucle", steps: "Séquenceur", transport: "Transport" };
 const DEFAULTS = {
   pad: { w: 5, h: 5, note: 36, channel: 10, color: "#ff5a1f" }, loop: { w: 2, h: 2, track: 1, color: "#ffffff" }, fader: { w: 3, h: 12, cc: 30, channel: 1, color: "#e8e8e8" },
   xy: { w: 12, h: 12, cc_x: 30, cc_y: 31, cc_z: 32, channel: 1, color: "#b6ff3b" },
@@ -1563,6 +1760,7 @@ document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
 });
 
 // ------------------------------------------------------------ layouts
+function renderLayoutsJson() { if (document.activeElement !== $("#l-json")) $("#l-json").value = JSON.stringify(layouts[current], null, 1); }
 function renderLayouts() {
   const sel = $("#l-sel"); sel.innerHTML = "";
   Object.keys(layouts).forEach(n => sel.add(new Option(n, n))); sel.value = current;
@@ -1689,6 +1887,11 @@ function renderLoop() {
     el.querySelector("[data-a=mute]").textContent = tr.muted ? "Son" : "Muet";
   });
   $("#lp-play").textContent = looper.running ? "Stop" : "Lecture";
+  const sq = engine.seq; $("#sq").hidden = !sq;
+  if (sq) {
+    $("#sq-rec").classList.toggle("rec", sq.rec); $("#sq-rec").textContent = sq.rec ? "REC grille activé" : "REC grille";
+    $("#sq-len").value = sq.length; $("#sq-swing").value = Math.round(sq.swing * 100); $("#sq-swing-v").textContent = Math.round(sq.swing * 100) + " %";
+  }
   $("#lp-play").classList.toggle("hot", looper.running);
   $("#lp-bars").value = looper.bars; $("#lp-bars").disabled = looper.tracks.some(t => t.state !== "empty");
   const marks = [...$("#lp-bar").querySelectorAll("b")]; if (marks.length !== looper.bars - 1) {
@@ -1703,11 +1906,19 @@ $("#lp-tracks").onclick = e => {
   const msgs = a === "press" ? looper.press(i, t) : a === "mute" ? looper.mute(i) : looper.clear(i);
   engine.emitLoop(msgs, t); renderLoop();
 };
-$("#lp-play").onclick = () => {
-  const t = now();
-  if (looper.running) engine.emitLoop(looper.stop(t), t); else looper.start(t);
-  renderLoop();
+$("#lp-play").onclick = () => { engine.transport("play", now()); renderLoop(); };
+$("#sq-rec").onclick = () => { engine.transport("rec", now()); renderLoop(); };
+$("#sq-len").onchange = e => {
+  const sq = engine.seq; if (!sq) return;
+  sq.length = +e.target.value; sq.page = 0; sq.follow = true; engine.markSteps(); engine.onPattern(); renderLoop();
 };
+$("#sq-swing").oninput = e => { if (!engine.seq) return; engine.seq.swing = +e.target.value / 100; $("#sq-swing-v").textContent = e.target.value + " %"; engine.onPattern(); };
+$("#sq-clear").onclick = () => {
+  const b = $("#sq-clear"); if (!engine.seq) return;
+  if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Confirmer"; setTimeout(() => { b.dataset.armed = ""; b.textContent = "Effacer le motif"; }, 2500); return; }
+  b.dataset.armed = ""; b.textContent = "Effacer le motif"; engine.seq.clear(); engine.markSteps(); engine.onPattern();
+};
+$("#lp-quant").checked = settings.quant; $("#lp-quant").onchange = e => { settings.quant = looper.quantize = e.target.checked; saveAll(); };
 const setBpm = v => { if (!v || Number.isNaN(v)) return; looper.setBpm(v, now()); settings.bpm = looper.bpm; $("#lp-bpm").value = looper.bpm; saveAll(); };
 $("#lp-bpm").value = settings.bpm;
 $("#lp-bpm").onchange = e => setBpm(parseInt(e.target.value, 10));
@@ -1719,7 +1930,7 @@ let lastLoopKey = "";
 (function loopFrame() {
   requestAnimationFrame(loopFrame);
   $("#lp-bar i").style.width = looper.running ? (looper.pos(now()) / looper.beats * 100) + "%" : "0";
-  const k = JSON.stringify(looper.state()) + looper.running;
+  const k = JSON.stringify(looper.state()) + looper.running + (engine.seq ? engine.seq.rec + ":" + engine.seq.length : "-");
   if (k !== lastLoopKey) { lastLoopKey = k; renderLoop(); }
 })();
 renderLoop();
@@ -1742,7 +1953,8 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
 }
 applyLayout(false);
 setStatus("off", "Erae non connectée");
-window.EraeFold = { engine, synth, looper };            // acces console pour le diagnostic
+window.EraeFold = { engine, synth, looper };
+syncSeq(); renderLoop();            // acces console pour le diagnostic
 }
 
 </script>
