@@ -463,6 +463,15 @@ const Core = (() => {
     constructor(s) {
       super(s); this.note = s.note ?? 36; this.ch = s.channel ?? 10; this.vel = new Velocity(s);
       this.pressure = s.pressure || null; this.pcc = s.pressure_cc ?? 1; this.f = new Map(); this.level = 0; this.lastVel = 0; this.lastP = -1;
+      this.panCc = s.pan_cc ?? null; this.pan = 0.5; this.lastPan = -1;       // glisse gauche / droite = place dans la stereo
+    }
+    panMsg(f, x) {
+      if (this.panCc === null || this.panCc === undefined) return [];
+      if (!f.moved && Math.abs(x - f.x0) < 0.4) return [];                 // une frappe simple ne deplace pas le son
+      f.moved = true;
+      this.pan = c01(f.pan0 + (x - f.x0) / Math.max(this.w * 1.5, 3));
+      const v = Math.round(this.pan * 127); if (v === this.lastPan) return []; this.lastPan = v;
+      return [M.cc(1, this.panCc, v)];
     }
     fire(f) { f.sent = true; this.lastVel = this.vel.of(f.zmax); return [M.on(this.ch, this.note, this.lastVel)]; }
     pmsg(z) {
@@ -475,13 +484,13 @@ const Core = (() => {
     touch(ev, now) {
       let o = [];
       if (ev.action === CLICK) {
-        const f = { t0: now, zmax: ev.z, z: ev.z, sent: false }; this.f.set(ev.finger, f);
+        const f = { t0: now, zmax: ev.z, z: ev.z, sent: false, x0: ev.x, pan0: this.pan, moved: false }; this.f.set(ev.finger, f);
         if (this.vel.win <= 0) o = o.concat(this.fire(f));
       } else {
         const f = this.f.get(ev.finger); if (!f) return o;
         f.z = ev.z; f.zmax = Math.max(f.zmax, ev.z);
         if (!f.sent && (ev.action === RELEASE || now - f.t0 >= this.vel.win)) o = o.concat(this.fire(f));
-        if (ev.action === SLIDE && f.sent) o = o.concat(this.pmsg(Math.max(...[...this.f.values()].map(g => g.z))));
+        if (ev.action === SLIDE && f.sent) o = o.concat(this.pmsg(Math.max(...[...this.f.values()].map(g => g.z))), this.panMsg(f, ev.x));
         if (ev.action === RELEASE) {
           this.f.delete(ev.finger);
           if (!this.f.size) { o = o.concat(this.pmsg(0)); o.push(M.off(this.ch, this.note)); }
@@ -492,12 +501,15 @@ const Core = (() => {
     }
     tick(now) { let o = []; for (const f of this.f.values()) if (!f.sent && now - f.t0 >= this.vel.win) o = o.concat(this.fire(f)); return o; }
     panic() { const had = this.f.size; this.f.clear(); return had ? [M.off(this.ch, this.note)] : []; }
-    info() { return `${noteName(this.note)} (${this.note}) ch${this.ch}` + (this.lastVel ? `  vel ${this.lastVel}` : ""); }
+    panText() { const p = Math.round((this.pan - 0.5) * 200); return p === 0 ? "centre" : p < 0 ? `G ${-p}` : `D ${p}`; }
+    info() { return `${noteName(this.note)} ch${this.ch}` + (this.lastVel ? `  vel ${this.lastVel}` : "") + (this.panCc !== null && this.panCc !== undefined ? `  ${this.panText()}` : ""); }
     active() { return this.f.size > 0; }
     render(cv) {
-      if (this.flash) { cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.85)); return; }
-      if (this.f.size) cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.6 + 0.4 * c01(this.level * 1.5)));
+      if (this.flash) cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.85));
+      else if (this.f.size) cv.fill(this.x, this.y, this.w, this.h, dim(this.color, 0.6 + 0.4 * c01(this.level * 1.5)));
       else idle(cv, this.x, this.y, this.w, this.h, this.color);
+      if (this.panCc !== null && this.panCc !== undefined && Math.abs(this.pan - 0.5) > 0.02)   // position stereo : point blanc sur le bord bas
+        cv.fill(this.x + Math.round(this.pan * (this.w - 1)), this.y, 1, 1, [255, 255, 255]);
     }
   }
 
@@ -1048,14 +1060,14 @@ const Core = (() => {
       { type: "fader", label: "texture", x: 29, y: 12, w: 3, h: 12, cc: 26, channel: 1, color: "#ffffff" },
       { type: "fader", label: "bruit", x: 33, y: 12, w: 3, h: 12, cc: 27, channel: 1, color: "#ff3cb4" },
       { type: "fader", label: "reverb", x: 37, y: 12, w: 3, h: 12, cc: 28, channel: 1, color: "#7a3cff" },
-      { type: "pad", label: "kick", x: 0, y: 6, w: 5, h: 5, note: 36, channel: 10, color: "#ff1a1a" },
-      { type: "pad", label: "snare", x: 6, y: 6, w: 5, h: 5, note: 38, channel: 10, color: "#ffa000" },
-      { type: "pad", label: "métal 1", x: 12, y: 6, w: 5, h: 5, note: 40, channel: 10, color: "#00c8ff", pressure: "poly" },
-      { type: "pad", label: "métal 2", x: 18, y: 6, w: 5, h: 5, note: 41, channel: 10, color: "#00c8ff", pressure: "poly" },
-      { type: "pad", label: "pierre 1", x: 0, y: 0, w: 5, h: 5, note: 42, channel: 10, color: "#ff6a00" },
-      { type: "pad", label: "pierre 2", x: 6, y: 0, w: 5, h: 5, note: 43, channel: 10, color: "#ff6a00" },
-      { type: "pad", label: "impact", x: 12, y: 0, w: 5, h: 5, note: 44, channel: 10, color: "#ffffff" },
-      { type: "pad", label: "drone", x: 18, y: 0, w: 5, h: 5, note: 45, channel: 10, color: "#7a3cff", pressure: "cc", pressure_cc: 29 },
+      { type: "pad", label: "kick", x: 0, y: 6, w: 5, h: 5, note: 36, channel: 10, pan_cc: 102, color: "#ff1a1a" },
+      { type: "pad", label: "snare", x: 6, y: 6, w: 5, h: 5, note: 38, channel: 10, pan_cc: 103, color: "#ffa000" },
+      { type: "pad", label: "métal 1", x: 12, y: 6, w: 5, h: 5, note: 40, channel: 10, pan_cc: 104, color: "#00c8ff", pressure: "poly" },
+      { type: "pad", label: "métal 2", x: 18, y: 6, w: 5, h: 5, note: 41, channel: 10, pan_cc: 105, color: "#00c8ff", pressure: "poly" },
+      { type: "pad", label: "pierre 1", x: 0, y: 0, w: 5, h: 5, note: 42, channel: 10, pan_cc: 106, color: "#ff6a00" },
+      { type: "pad", label: "pierre 2", x: 6, y: 0, w: 5, h: 5, note: 43, channel: 10, pan_cc: 107, color: "#ff6a00" },
+      { type: "pad", label: "impact", x: 12, y: 0, w: 5, h: 5, note: 44, channel: 10, pan_cc: 108, color: "#ffffff" },
+      { type: "pad", label: "drone", x: 18, y: 0, w: 5, h: 5, note: 45, channel: 10, pan_cc: 109, color: "#7a3cff", pressure: "cc", pressure_cc: 29 },
       { type: "mpe_keys", label: "clavier", x: 24, y: 0, w: 18, h: 12, root: 40, cell_w: 3, cell_h: 4, row_interval: 5,
         mode: "mpe", channels: [2, 9], bend_range: 48, color: "#ff3c50", root_color: "#3c6cff" },
       { type: "loop", label: "boucle 1", track: 1, x: 40, y: 21, w: 2, h: 2 },
@@ -1066,6 +1078,7 @@ const Core = (() => {
   };
 
 
+  const PAN_CC = { 36: 102, 38: 103, 40: 104, 41: 105, 42: 106, 43: 107, 44: 108, 45: 109 };   // CC de placement stereo, canal 1
   const GROOVE_ROWS = [                                 // de bas en haut
     { label: "kick", note: 36, channel: 10, color: "#ff1a1a" }, { label: "snare", note: 38, channel: 10, color: "#ffa000" },
     { label: "pierre 1", note: 42, channel: 10, color: "#ff6a00" }, { label: "pierre 2", note: 43, channel: 10, color: "#ff6a00" },
@@ -1078,7 +1091,7 @@ const Core = (() => {
       [0, 0, 96, 0, 0, 0, 96, 96, 0, 0, 96, 0, 0, 0, 0, 96]] },
     widgets: [
       { type: "steps", label: "séquenceur", x: 0, y: 8, w: 32, h: 16, cell_w: 2, cell_h: 2, rows: GROOVE_ROWS },
-      ...GROOVE_ROWS.map((r, i) => ({ type: "pad", label: r.label, x: i * 4, y: 0, w: 4, h: 6, note: r.note, channel: 10, color: r.color,
+      ...GROOVE_ROWS.map((r, i) => ({ type: "pad", label: r.label, x: i * 4, y: 0, w: 4, h: 6, note: r.note, channel: 10, color: r.color, pan_cc: PAN_CC[r.note],
         ...(r.label.startsWith("métal") ? { pressure: "poly" } : {}), ...(r.label === "drone" ? { pressure: "cc", pressure_cc: 29 } : {}) })),
       { type: "transport", label: "lecture", action: "play", x: 33, y: 20, w: 4, h: 4 },
       { type: "transport", label: "rec", action: "rec", x: 38, y: 20, w: 4, h: 4 },
@@ -1090,7 +1103,7 @@ const Core = (() => {
   };
   return {
     HEADER, SW, SH, DEFAULT_PREFIX, CLICK, SLIDE, RELEASE, bitize7, unbitize7, checksum, P, frame, hex, parse, encodeFinger,
-    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE, Sequencer, GROOVEBOX_LAYOUT,
+    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE, Sequencer, GROOVEBOX_LAYOUT, PAN_CC,
   };
 })();
 if (typeof module !== "undefined") module.exports = Core;
@@ -1116,6 +1129,9 @@ const Synth = (() => {
     23: ["fm", "Profondeur FM"], 24: ["reso", "Résonance"], 25: ["fm2", "FM (pression XY 2)"],
     26: ["texture", "Texture (bitcrush)"], 27: ["noise", "Souffle dans les voix"], 28: ["reverb", "Réverb"], 29: ["drone", "Drone (pression)"],
   };
+  // placement stereo (CC du canal 1) : un CC par son, 110 = clavier, 10 = tout
+  const PAN_MAP = { 102: 36, 103: 38, 104: 40, 105: 41, 106: 42, 107: 43, 108: 44, 109: 45, 110: "keys", 10: "master" };
+  const PAN_NAMES = { 102: "kick", 103: "snare", 104: "métal 1", 105: "métal 2", 106: "pierre 1", 107: "pierre 2", 108: "impact", 109: "drone", 110: "clavier", 10: "tout le son" };
 
   class Engine {
     constructor() {
@@ -1144,10 +1160,12 @@ const Synth = (() => {
       this.comp.threshold.value = -10; this.comp.ratio.value = 12; this.comp.attack.value = 0.003; this.comp.release.value = 0.2;
       this.master = g(); this.master.gain.value = this.volume;
       this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 1024;
+      this.keysPan = ctx.createStereoPanner(); this.keysPan.connect(this.synthBus);
+      this.masterPan = ctx.createStereoPanner(); this.pans = new Map();
       this.synthBus.connect(this.shaper); this.drumBus.connect(this.shaper);
       this.shaper.connect(this.crusher).connect(this.filter);
       this.filter.connect(this.comp); this.filter.connect(this.revSend).connect(this.reverb).connect(this.comp);
-      this.comp.connect(this.master).connect(this.analyser).connect(ctx.destination);
+      this.comp.connect(this.masterPan).connect(this.master).connect(this.analyser).connect(ctx.destination);
       const n = ctx.sampleRate * 2, buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
       for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
       this.noiseBuf = buf;
@@ -1213,6 +1231,7 @@ const Synth = (() => {
         return;
       }
       if (st === 0xB0 && ch === 1 && CC_MAP[m[1]]) { this.setParam(CC_MAP[m[1]][0], m[2] / 127); return; }
+      if (st === 0xB0 && ch === 1 && PAN_MAP[m[1]] !== undefined) { this.setPan(PAN_MAP[m[1]], m[2] / 127); return; }
       if (st === 0x90) this.noteOn(ch, m[1], m[2] / 127);
       else if (st === 0x80) this.noteOff(ch, m[1]);
       else if (st === 0xE0) {
@@ -1248,14 +1267,24 @@ const Synth = (() => {
       gainNode.gain.setValueAtTime(0, t); gainNode.gain.linearRampToValueAtTime(peak, t + attack);
       gainNode.gain.setTargetAtTime(0, t + attack, decay / 4);
     }
-    noise(t, dur, type, freq, Q, peak, decay, dest = this.drumBus) {
+    panFor(note) {                                     // un panoramique par son de batterie
+      let p = this.pans.get(note);
+      if (!p) { p = this.ctx.createStereoPanner(); p.connect(this.drumBus); this.pans.set(note, p); }
+      return p;
+    }
+    setPan(target, v) {
+      if (!this.ctx) return;
+      const node = target === "keys" ? this.keysPan : target === "master" ? this.masterPan : this.panFor(target);
+      node.pan.setTargetAtTime(v * 2 - 1, this.ctx.currentTime, 0.015);
+    }
+    noise(t, dur, type, freq, Q, peak, decay, dest = this.dest || this.drumBus) {
       const ctx = this.ctx, src = ctx.createBufferSource(); src.buffer = this.noiseBuf;
       const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = Q;
       const g = ctx.createGain(); this.env(g, t, peak, decay);
       src.connect(f).connect(g).connect(dest); src.start(t, Math.random() * 1.5); src.stop(t + dur);
       return g;
     }
-    tone(t, type, f0, f1, glide, peak, decay, dest = this.drumBus) {
+    tone(t, type, f0, f1, glide, peak, decay, dest = this.dest || this.drumBus) {
       const ctx = this.ctx, o = ctx.createOscillator(); o.type = type;
       o.frequency.setValueAtTime(f0, t); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + glide);
       const g = ctx.createGain(); this.env(g, t, peak, decay);
@@ -1263,6 +1292,8 @@ const Synth = (() => {
       return g;
     }
     drumOn(note, v) {
+      this.dest = this.panFor(note);
+      try {
       const t = this.ctx.currentTime + 0.002, a = 0.25 + 0.75 * v;
       switch (note) {
         case 36:                                       // kick : sinus qui plonge + clic
@@ -1281,6 +1312,7 @@ const Synth = (() => {
         case 45: this.droneOn(t, a); break;
         default: this.stones(t, a, 0.7 + (note % 12) / 10);
       }
+      } finally { this.dest = null; }
     }
     drumOff(note) { const d = this.drums.get(note); if (d && d.off) { d.off(); this.drums.delete(note); } }
     metal(note, t, a) {                                // cloche FM inharmonique, tenue par la pression
@@ -1293,7 +1325,7 @@ const Synth = (() => {
       mod.connect(mi).connect(car.frequency); mod2.connect(mi2).connect(car.frequency);
       const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 400;
       const g = ctx.createGain(); this.env(g, t, a * 0.45, 1.6);
-      car.connect(hp).connect(g).connect(this.drumBus);
+      car.connect(hp).connect(g).connect(this.dest || this.drumBus);
       [car, mod, mod2].forEach(o => o.start(t));
       const stop = (rel = 0.6) => { const n = ctx.currentTime; g.gain.cancelScheduledValues(n); g.gain.setTargetAtTime(0, n, rel / 4); [car, mod, mod2].forEach(o => o.stop(n + rel * 2)); };
       const old = this.drums.get(note); if (old && old.off) old.off(0.05);
@@ -1315,7 +1347,7 @@ const Synth = (() => {
         const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = f * r; o.detune.value = det; o.connect(lp); o.start(t); oscs.push(o);
       });
       g.gain.setValueAtTime(0, t); g.gain.setTargetAtTime(a * 0.35, t, 0.4);
-      lp.connect(g).connect(this.drumBus);
+      lp.connect(g).connect(this.dest || this.drumBus);
       const old = this.drums.get(45); if (old && old.off) old.off(0.1);
       this.drums.set(45, {
         off: (rel = 2.5) => { const n = ctx.currentTime; g.gain.cancelScheduledValues(n); g.gain.setTargetAtTime(0, n, rel / 4); oscs.forEach(o => o.stop(n + rel * 2)); },
@@ -1338,7 +1370,7 @@ const Synth = (() => {
       this.nzf = ctx.createBiquadFilter(); this.nzf.type = "bandpass"; this.nzf.frequency.value = Math.min(this.f * 4, 9000); this.nzf.Q.value = 1.5;
       this.nzg = ctx.createGain();
       this.car.connect(this.lp); this.nz.connect(this.nzf).connect(this.nzg).connect(this.lp);
-      this.lp.connect(this.vca).connect(s.synthBus);
+      this.lp.connect(this.vca).connect(s.keysPan);
       this.updateFm(true); this.updateNoise(true); this.setTimbre(s.chTimbre.get(ch) ?? 0.6, true);
       if (ch !== 1 && s.chPB.has(ch)) this.setBend(s.chPB.get(ch), true);
       const peak = this.level();
@@ -1372,7 +1404,7 @@ const Synth = (() => {
     }
   }
 
-  return { Engine, PRESETS, CC_MAP };
+  return { Engine, PRESETS, CC_MAP, PAN_NAMES };
 })();
 
 </script>
@@ -1404,6 +1436,11 @@ if (Store.get("ef.palette", 1) < 3 && layouts[Core.DEFAULT_LAYOUT.name]) {
     const d = ref[w.label]; if (d) { w.color = d.color; if (d.root_color) w.root_color = d.root_color; }
   }
   Store.set("ef.layouts", layouts); Store.set("ef.palette", 4);
+}
+if (Store.get("ef.pan", 0) < 1) {                    // glisse stereo sur les pads des layouts fournis
+  for (const name of [Core.DEFAULT_LAYOUT.name, Core.GROOVEBOX_LAYOUT.name]) for (const w of (layouts[name] || {}).widgets || [])
+    if (w.type === "pad" && (w.channel ?? 10) === 10 && w.pan_cc === undefined && Core.PAN_CC[w.note]) w.pan_cc = Core.PAN_CC[w.note];
+  Store.set("ef.layouts", layouts); Store.set("ef.pan", 1);
 }
 if (!Store.get("ef.gb", 0)) {                       // layout Groovebox fourni une fois
   if (!layouts[Core.GROOVEBOX_LAYOUT.name]) layouts[Core.GROOVEBOX_LAYOUT.name] = clone(Core.GROOVEBOX_LAYOUT);
@@ -1679,7 +1716,7 @@ $("#m-play").onclick = () => setMode("play"); $("#m-edit").onclick = () => setMo
 const COMMON = [["label", "text", "Nom"], ["color", "color", "Couleur"], ["x", "int", "X"], ["y", "int", "Y"], ["w", "int", "Largeur"], ["h", "int", "Hauteur"]];
 const FIELDS = {
   pad: [["note", "int", "Note"], ["channel", "int", "Canal"], ["pressure", "sel:|poly|channel|cc", "Pression"], ["pressure_cc", "int", "CC pression"],
-    ["velocity_gain", "num", "Gain vélocité"], ["velocity_curve", "num", "Courbe vélocité"]],
+    ["velocity_gain", "num", "Gain vélocité"], ["velocity_curve", "num", "Courbe vélocité"], ["pan_cc", "int", "CC stéréo (glissé)"]],
   fader: [["cc", "int", "CC"], ["channel", "int", "Canal"], ["hires", "bool", "CC 14 bits"]],
   loop: [["track", "int", "Piste (1 à 4)"]],
   transport: [["action", "sel:play|rec|page", "Fonction"]],
@@ -1850,7 +1887,9 @@ $("#s-map").innerHTML = `<table class="stack"><tbody>` +
    ["Pierres 1 et 2", "micro-impacts sur béton mouillé, jamais deux fois pareils"],
    ["Drone", "nappe grave en mi, la pression ouvre le filtre"],
    ["Clavier", "voix FM : glissé = bend, hauteur dans la case = filtre, pression = FM et volume"]]
+    .concat([["Glisser sur un pad", "déplace ce son à gauche ou à droite, une frappe simple ne le bouge pas"]])
     .concat(Object.entries(Synth.CC_MAP).map(([cc, [, l]]) => ["CC " + cc, l]))
+    .concat(Object.entries(Synth.PAN_NAMES).map(([cc, l]) => ["CC " + cc, "stéréo : " + l]))
     .map(([a, b]) => `<tr><td><b>${esc(a)}</b></td><td>${esc(b)}</td></tr>`).join("") + `</tbody></table>`;
 function synthUi() {
   $("#s-on").textContent = synth.on ? "Couper le son interne" : "Activer le son interne";
