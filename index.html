@@ -247,6 +247,14 @@ label.c{display:flex;gap:10px;align-items:center;min-height:44px}
       <li>Sur le Fold : motif de 1 ou 2 mesures, swing, effacement. En 2 mesures, le bouton <b>page</b> orange bascule la mesure affichée.</li>
       <li>Le motif est enregistré avec le layout. Les boucles du looper restent synchronisées avec lui.</li>
     </ol>
+    <h2>Muay Thai</h2>
+    <ol>
+      <li>Onglet <b>Layouts</b> : « Muay Thai ». Le son pi chawa et le tempo 132 se chargent tout seuls.</li>
+      <li>En haut, le Sarama sur 2 mesures : gong mong, glong khaek grave, aigu et claqué, chap et ching. Touche <b>lecture</b>.</li>
+      <li>En bas, la pi chawa sur toute la largeur, accordée en 7 notes égales comme la musique thaïe (case rouge = tonique).</li>
+      <li>Une seule note sonne : pose un 2e doigt pour glisser vers sa note, lâche-le pour revenir. Les trilles se jouent en alternant deux doigts.</li>
+      <li>La pression est ton souffle (volume et mordant), la hauteur du doigt dans la case règle le vibrato, glisser de côté plie la note.</li>
+    </ol>
     <h2>Si ça coince</h2>
     <ol>
       <li><b>Pastille orange « pas d'API zone »</b> : le layout actif de l'Erae n'a pas de zone d'index 0.</li>
@@ -587,6 +595,7 @@ const Core = (() => {
       this.rootColor = rgb(s.root_color || "#ff5a1f"); this.vel = new Velocity({ velocity_window_ms: 4, ...s });
       this.slide = s.pitch_slide ?? true; this.cfg = s.send_mpe_config ?? true;
       this.cols = Math.floor(this.w / this.cw); this.rows = Math.floor(this.h / this.chh); this.vo = new Map(); this.age = 0;
+      this.edo = s.tuning === "thai7" ? 7 : 12;      // thai7 : 7 notes egales par octave (accord thai)
     }
     init() {
       if (this.mode !== "mpe" || !this.cfg || this.chans[0] !== 2) return [];
@@ -594,7 +603,9 @@ const Core = (() => {
       for (const c of this.chans) o = o.concat(rpn(c, 0, this.bend, 0));
       return o;
     }
-    noteAt(c, r) { return this.root + c + r * this.ri; }
+    steps(c, r) { return c + r * this.ri; }
+    pitchAt(c, r) { return this.root + this.steps(c, r) * 12 / this.edo; }   // hauteur exacte, en demi-tons
+    noteAt(c, r) { return Math.round(this.pitchAt(c, r)); }
     alloc() {
       if (this.mode !== "mpe") return this.ch;
       const used = new Set([...this.vo.values()].map(v => v.ch));
@@ -602,6 +613,7 @@ const Core = (() => {
       if (free !== undefined) return free;
       return [...this.vo.values()].sort((a, b) => a.age - b.age)[0].ch;
     }
+    bendOf(semis) { return 8192 + Math.round(clamp(semis / this.bend, -1, 1) * 8191); }
     timbre(v, y) { return Math.round(c01((y - v.ry) / Math.max(this.chh - 1, 1)) * 127); }
     fire(v) { v.sent = true; return [M.on(v.ch, v.note, this.vel.of(v.zmax))]; }
     touch(ev, now) {
@@ -613,9 +625,10 @@ const Core = (() => {
         for (const [fid, v] of [...this.vo]) {
           if (this.mode === "mpe" ? v.ch === ch : v.note === note) { if (v.sent) o.push(M.off(v.ch, v.note)); this.vo.delete(fid); }
         }
-        const v = { ch, note, x0: ev.x, ry: this.y + row * this.chh, col, row, t0: now, zmax: ev.z, z: ev.z, sent: false, age: ++this.age };
+        const off = this.mode === "mpe" ? this.pitchAt(col, row) - note : 0;   // micro-ecart de l'accord thai, porte par le bend
+        const v = { ch, note, off, x0: ev.x, ry: this.y + row * this.chh, col, row, t0: now, zmax: ev.z, z: ev.z, sent: false, age: ++this.age };
         this.vo.set(ev.finger, v);
-        if (this.mode === "mpe") o.push(M.pb(ch, 8192), M.cc(ch, this.tcc, this.timbre(v, ev.y)), M.cp(ch, 0));
+        if (this.mode === "mpe") o.push(M.pb(ch, this.bendOf(off)), M.cc(ch, this.tcc, this.timbre(v, ev.y)), M.cp(ch, 0));
         if (this.vel.win <= 0) o = o.concat(this.fire(v));
       } else {
         const v = this.vo.get(ev.finger); if (!v) return o;
@@ -624,7 +637,7 @@ const Core = (() => {
         if (ev.action === SLIDE) {
           const p = Math.round(c01(ev.z) * 127);
           if (this.mode === "mpe") {
-            if (this.slide) o.push(M.pb(v.ch, 8192 + Math.round(clamp((ev.x - v.x0) / this.cw / this.bend, -1, 1) * 8191)));
+            if (this.slide) o.push(M.pb(v.ch, this.bendOf((ev.x - v.x0) / this.cw * 12 / this.edo + v.off)));
             o.push(M.cc(v.ch, this.tcc, this.timbre(v, ev.y)), M.cp(v.ch, p));
           } else o.push(M.pat(v.ch, v.note, p));
         } else { o.push(M.off(v.ch, v.note)); this.vo.delete(ev.finger); }
@@ -636,13 +649,13 @@ const Core = (() => {
     info() {
       const n = [...this.vo.values()].map(v => noteName(v.note));
       return (this.mode === "mpe" ? `MPE ch${this.chans[0]}-${this.chans[this.chans.length - 1]} ±${this.bend}` : `poly ch${this.ch}`) +
-        `  racine ${noteName(this.root)}` + (n.length ? `  [${n.join(" ")}]` : "");
+        `  racine ${noteName(this.root)}` + (this.edo === 7 ? "  accord thaï" : "") + (n.length ? `  [${n.join(" ")}]` : "");
     }
     active() { return this.vo.size > 0; }
     render(cv) {
       const held = new Map([...this.vo.values()].map(v => [v.col + "," + v.row, v.z]));
       for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) {
-        const isRoot = (this.noteAt(c, r) - this.root) % 12 === 0, base = isRoot ? this.rootColor : this.color, key = c + "," + r;
+        const isRoot = this.steps(c, r) % this.edo === 0, base = isRoot ? this.rootColor : this.color, key = c + "," + r;
         const x0 = this.x + c * this.cw, y0 = this.y + r * this.chh;
         if (held.has(key)) { cv.fill(x0, y0, this.cw, this.chh, dim(base, 0.75 + 0.25 * c01(held.get(key) * 1.5))); continue; }
         if (LOOK.style === "contour") {               // un point franc au centre de chaque note, la tonique pleine
@@ -659,7 +672,7 @@ const Core = (() => {
   class Looper {
     constructor(opts = {}) {
       this.bpm = opts.bpm ?? 120; this.bars = opts.bars ?? 2; this.loopControls = !!opts.loopControls;
-      this.running = false; this.beat0 = 0; this.t0 = 0; this.lastBeat = 0; this.onBeat = null; this.lastTick = -1;
+      this.running = false; this.beat0 = 0; this.t0 = 0; this.lastBeat = 0; this.onBeat = null; this.lastTick = null;
       this.tracks = Array.from({ length: opts.tracks ?? 4 }, () => this.blank());
       this.poolUsed = new Set();
     }
@@ -669,7 +682,7 @@ const Core = (() => {
     pos(now) { const b = this.beat(now); return ((b % this.beats) + this.beats) % this.beats; }
     setBpm(bpm, now) { this.beat0 = this.beat(now); this.t0 = now; this.bpm = Math.max(30, Math.min(300, bpm)); }
     setBars(n) { if (this.tracks.every(tr => tr.state === "empty")) this.bars = n; return this.bars === n; }
-    start(now) { if (this.running) return; this.running = true; this.t0 = now; this.beat0 = 0; this.lastBeat = 0; this.lastTick = -1; }
+    start(now) { if (this.running) return; this.running = true; this.t0 = now; this.beat0 = 0; this.lastBeat = 0; this.lastTick = -1e-6; }   // le temps 0 compte
     stop(now) {
       let o = []; for (const tr of this.tracks) { o = o.concat(this.silence(tr)); if (tr.state === "rec" || tr.state === "overdub") this.closeRec(tr, now); if (tr.state === "armed") tr.state = "empty"; }
       this.running = false; this.beat0 = 0; return o;
@@ -747,7 +760,7 @@ const Core = (() => {
     tick(now) {
       if (!this.running) return [];
       const b = this.beat(now); let o = [];
-      const prev = this.lastTick < 0 || b - this.lastTick > 1 ? b - 1e-9 : this.lastTick; this.lastTick = b;   // pas de rafale apres une pause
+      const prev = this.lastTick === null || b - this.lastTick > 1 ? b - 1e-9 : this.lastTick; this.lastTick = b;   // pas de rafale apres une pause
       if (this.onBeat && Math.floor(b) !== Math.floor(prev)) this.onBeat(Math.floor(b) % this.beats, Math.floor(b) % 4 === 0);
       for (const tr of this.tracks) {
         if (tr.state === "armed" && b >= tr.recFrom) tr.state = "rec";
@@ -1000,8 +1013,8 @@ const Core = (() => {
       let o = [];
       if (action === "play") {
         if (lp.running) { o = o.concat(lp.stop(now)); if (sq) o = o.concat(sq.stop()); lp.keep = false; this.markSteps(); }
-        else { lp.start(now); lp.keep = !!(sq && sq.rows.length); this.prevBeat = 0; }
-      } else if (action === "rec" && sq) { sq.rec = !sq.rec; if (sq.rec && !lp.running) { lp.start(now); lp.keep = true; this.prevBeat = 0; } }
+        else { lp.start(now); lp.keep = !!(sq && sq.rows.length); this.prevBeat = -1e-6; }
+      } else if (action === "rec" && sq) { sq.rec = !sq.rec; if (sq.rec && !lp.running) { lp.start(now); lp.keep = true; this.prevBeat = -1e-6; } }
       else if (action === "page" && sq) { if (sq.length === 32) { sq.page = 1 - sq.page; sq.follow = false; } this.markSteps(); }
       this.emitLoop(o, now);
       return [];
@@ -1101,9 +1114,36 @@ const Core = (() => {
       { type: "fader", label: "reverb", x: 33, y: 0, w: 9, h: 3, cc: 28, channel: 1, color: "#7a3cff" },
     ],
   };
+
+  const SARAMA_ROWS = [                                 // de bas en haut
+    { label: "mong", note: 51, channel: 10, color: "#ffb300" }, { label: "glong grave", note: 50, channel: 10, color: "#ff1a1a" },
+    { label: "glong aigu", note: 48, channel: 10, color: "#ff6a00" }, { label: "glong claqué", note: 49, channel: 10, color: "#ff3cb4" },
+    { label: "chap", note: 47, channel: 10, color: "#00c8ff" }, { label: "ching", note: 46, channel: 10, color: "#ffffff" },
+  ];
+  const S = (len, hits) => { const a = Array(len).fill(0); for (const [i, v] of hits) a[i] = v; return a; };
+  const MUAYTHAI_LAYOUT = {
+    name: "Muay Thai", sound: "pichawa", bpm: 132,
+    pattern: { length: 32, swing: 0.1, grid: [                              // inspire du Sarama, pas une transcription
+      S(32, [[0, 127]]),                                                                                  // mong : debut de cycle
+      S(32, [[0, 127], [5, 90], [8, 120], [11, 90], [16, 127], [21, 90], [24, 120], [27, 100], [30, 110]]),       // glong grave
+      S(32, [[2, 96], [7, 96], [10, 96], [15, 90], [18, 96], [23, 96], [26, 96], [28, 110], [29, 90], [31, 120]]), // glong aigu
+      S(32, [[4, 127], [12, 127], [14, 80], [20, 127], [28, 127], [30, 90]]),                                     // glong claque
+      S(32, [2, 6, 10, 14, 18, 22, 26, 30].map(i => [i, 110])),                                               // chap (ferme)
+      S(32, [0, 4, 8, 12, 16, 20, 24, 28].map(i => [i, 100])),                                                // ching (ouvert)
+    ] },
+    widgets: [
+      { type: "steps", label: "sarama", x: 0, y: 12, w: 32, h: 12, cell_w: 2, cell_h: 2, rows: SARAMA_ROWS },
+      { type: "transport", label: "lecture", action: "play", x: 33, y: 20, w: 4, h: 4 },
+      { type: "transport", label: "rec", action: "rec", x: 38, y: 20, w: 4, h: 4 },
+      { type: "transport", label: "page", action: "page", x: 33, y: 16, w: 9, h: 3 },
+      { type: "fader", label: "reverb", x: 33, y: 12, w: 9, h: 3, cc: 28, channel: 1, color: "#7a3cff" },
+      { type: "mpe_keys", label: "pi chawa", x: 0, y: 0, w: 42, h: 11, root: 62, cell_w: 3, cell_h: 3, row_interval: 3, tuning: "thai7",
+        mode: "mpe", channels: [2, 9], bend_range: 48, color: "#ffb300", root_color: "#ff1a1a", velocity_window_ms: 0 },
+    ],
+  };
   return {
     HEADER, SW, SH, DEFAULT_PREFIX, CLICK, SLIDE, RELEASE, bitize7, unbitize7, checksum, P, frame, hex, parse, encodeFinger,
-    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE, Sequencer, GROOVEBOX_LAYOUT, PAN_CC,
+    M, ccValue, noteName, rgb, Canvas, REGISTRY, build, checkLayout, OutQueue, Engine, DEFAULT_LAYOUT, Looper, LOOP_STATE, Sequencer, GROOVEBOX_LAYOUT, MUAYTHAI_LAYOUT, PAN_CC,
   };
 })();
 if (typeof module !== "undefined") module.exports = Core;
@@ -1122,6 +1162,7 @@ const Synth = (() => {
     verre: { label: "Verre (cloche)", wave: "sine", ratio: 3.5, index: 1.3, attack: 0.002, decay: 1.4, sustain: 0.25, release: 1.2 },
     rouille: { label: "Rouille (saw sale)", wave: "sawtooth", ratio: 1.0, index: 0.6, attack: 0.01, decay: 0.4, sustain: 0.7, release: 0.35 },
     nappe: { label: "Nappe (lente)", wave: "triangle", ratio: 2.0, index: 0.9, attack: 0.6, decay: 1.5, sustain: 0.8, release: 2.5 },
+    pichawa: { label: "Pi chawa (anche thaïe)", mono: true, glide: 0.045, attack: 0.025, release: 0.12, ratio: 1, index: 0, sustain: 1, decay: 1 },
   };
   // CC du canal 1 -> parametre global (layout EP indus)
   const CC_MAP = {
@@ -1138,7 +1179,7 @@ const Synth = (() => {
       this.ctx = null; this.on = false; this.voices = new Map(); this.drums = new Map();
       this.p = { drive: 0.15, drive2: 0, cutoff: 1, reso: 0.1, fm: 0.4, fm2: 0, texture: 0, noise: 0, reverb: 0.25, drone: 0 };
       this.preset = PRESETS.acier; this.bend = 48; this.chPB = new Map(); this.chTimbre = new Map(); this.chPress = new Map();
-      this.volume = 0.8; this._curveT = 0;
+      this.volume = 0.8; this._curveT = 0; this.reed = null; this.stack = [];
     }
     // ------------------------------------------------------------ demarrage (geste utilisateur requis)
     async start() {
@@ -1237,22 +1278,41 @@ const Synth = (() => {
       else if (st === 0xE0) {
         const semis = ((m[1] | (m[2] << 7)) - 8192) / 8192 * this.bend; this.chPB.set(ch, semis);
         for (const v of this.voices.values()) if (v.ch === ch) v.setBend(semis);
+        if (this.reed && this.reed.ch === ch) this.reed.setBend(semis);
       } else if (st === 0xB0 && m[1] === 74) {
         this.chTimbre.set(ch, m[2] / 127);
         for (const v of this.voices.values()) if (v.ch === ch) v.setTimbre(m[2] / 127);
+        if (this.reed && this.reed.ch === ch) this.reed.setTimbre(m[2] / 127);
       } else if (st === 0xD0) {
         this.chPress.set(ch, m[1] / 127);              // channel pressure : 2 octets seulement
         for (const v of this.voices.values()) if (v.ch === ch) v.setPressure(m[1] / 127);
+        if (this.reed && this.reed.ch === ch) this.reed.setPressure(m[1] / 127);
       } else if (st === 0xA0) { const v = this.voices.get(ch + ":" + m[1]); if (v) v.setPressure(m[2] / 127); }
     }
     noteOn(ch, note, vel) {
+      if (this.preset.mono) return this.monoOn(ch, note, vel);
       const key = ch + ":" + note; if (this.voices.has(key)) this.voices.get(key).release();
       if (this.voices.size >= 12) { const [k, v] = this.voices.entries().next().value; v.release(); this.voices.delete(k); }
       const v = new Voice(this, ch, note, vel); this.voices.set(key, v);
     }
-    noteOff(ch, note) { const k = ch + ":" + note, v = this.voices.get(k); if (v) { v.release(); this.voices.delete(k); } }
+    noteOff(ch, note) {
+      if (this.reed && this.stack.some(x => x.ch === ch && x.note === note)) return this.monoOff(ch, note);
+      const k = ch + ":" + note, v = this.voices.get(k); if (v) { v.release(); this.voices.delete(k); }
+    }
+    monoOn(ch, note, vel) {                            // une seule voix : un nouveau doigt fait glisser vers sa note
+      this.stack = this.stack.filter(x => !(x.ch === ch && x.note === note)); this.stack.push({ ch, note });
+      if (this.reed && !this.reed.released) this.reed.glideTo(ch, note);
+      else this.reed = new Reed(this, ch, note, vel);
+    }
+    monoOff(ch, note) {
+      this.stack = this.stack.filter(x => !(x.ch === ch && x.note === note));
+      if (!this.reed || this.reed.released) return;
+      if (this.stack.length) { const top = this.stack[this.stack.length - 1]; this.reed.glideTo(top.ch, top.note); }
+      else this.reed.release();
+    }
     panic() {
       for (const v of this.voices.values()) v.release(0.05); this.voices.clear();
+      if (this.reed) this.reed.release(0.05); this.reed = null; this.stack = [];
       for (const d of this.drums.values()) if (d.off) d.off(0.05); this.drums.clear();
     }
 
@@ -1310,11 +1370,35 @@ const Synth = (() => {
           this.noise(t, 1.5, "lowpass", 900, 0.8, a * 0.7, 1.1);
           this.noise(t, 0.05, "bandpass", 1800, 2, a * 0.6, 0.03); break;
         case 45: this.droneOn(t, a); break;
+        case 46: this.bell(t, 2950, a * 0.5, 1.1); this.noise(t, 0.05, "highpass", 7000, 0.7, a * 0.15, 0.03); break;   // ching : ouvert, sonne
+        case 47: this.bell(t, 2950, a * 0.55, 0.07); this.noise(t, 0.04, "highpass", 5000, 0.7, a * 0.35, 0.02); break; // chap : etouffe
+        case 48:                                       // glong khaek aigu : peau tendue
+          this.tone(t, "sine", 310, 255, 0.04, a * 0.9, 0.22); this.tone(t, "triangle", 640, 560, 0.03, a * 0.25, 0.08);
+          this.noise(t, 0.06, "bandpass", 1500, 1.2, a * 0.45, 0.03); break;
+        case 49:                                       // glong claque : la main a plat
+          this.noise(t, 0.08, "bandpass", 2400, 0.9, a * 0.9, 0.05); this.noise(t, 0.04, "highpass", 5000, 0.7, a * 0.4, 0.02);
+          this.tone(t, "sine", 460, 380, 0.03, a * 0.35, 0.04); break;
+        case 50:                                       // glong grave : ventre du tambour
+          this.tone(t, "sine", 140, 86, 0.12, a, 0.5); this.tone(t, "sine", 290, 205, 0.1, a * 0.3, 0.15);
+          this.noise(t, 0.06, "lowpass", 400, 0.7, a * 0.4, 0.05); break;
+        case 51:                                       // mong : gong, partiels qui battent
+          [[90, 1, 0], [90 * 2.02, 0.5, 4], [90 * 2.98, 0.35, -5], [90 * 4.1, 0.2, 7]].forEach(([f, g, det]) => {
+            this.tone(t, "sine", f, 0, 0, a * 0.45 * g, 3.2);
+            this.tone(t, "sine", f * (1 + det / 1200), 0, 0, a * 0.2 * g, 2.8);
+          });
+          this.noise(t, 0.1, "lowpass", 300, 0.7, a * 0.3, 0.06); break;
         default: this.stones(t, a, 0.7 + (note % 12) / 10);
       }
       } finally { this.dest = null; }
     }
     drumOff(note) { const d = this.drums.get(note); if (d && d.off) { d.off(); this.drums.delete(note); } }
+    bell(t, f, a, decay) {                             // petite cymbale : FM inharmonique aigue
+      const ctx = this.ctx, car = ctx.createOscillator(), mod = ctx.createOscillator(), mi = ctx.createGain(), hp = ctx.createBiquadFilter(), g = ctx.createGain();
+      car.frequency.value = f; mod.frequency.value = f * 1.41; mi.gain.setValueAtTime(f * 2.2, t); mi.gain.setTargetAtTime(f * 0.8, t, decay / 3);
+      hp.type = "highpass"; hp.frequency.value = 1500; this.env(g, t, a, decay);
+      mod.connect(mi).connect(car.frequency); car.connect(hp).connect(g).connect(this.dest || this.drumBus);
+      car.start(t); mod.start(t); car.stop(t + decay * 2.5 + 0.05); mod.stop(t + decay * 2.5 + 0.05);
+    }
     metal(note, t, a) {                                // cloche FM inharmonique, tenue par la pression
       const ctx = this.ctx, f = note === 40 ? 523 : 741;
       const car = ctx.createOscillator(), mod = ctx.createOscillator(), mod2 = ctx.createOscillator();
@@ -1404,6 +1488,62 @@ const Synth = (() => {
     }
   }
 
+  // ------------------------------------------------------------ anche double (pi chawa) : voix unique avec glisse
+  class Reed {
+    constructor(s, ch, note, vel) {
+      const ctx = s.ctx, t = ctx.currentTime + 0.002, p = s.preset;
+      Object.assign(this, { s, ch, note, p, released: false, breath: 0.25 + 0.6 * vel, gotPress: false });
+      this.o1 = ctx.createOscillator(); this.o1.type = "sawtooth";
+      this.o2 = ctx.createOscillator(); this.o2.type = "square";
+      this.mixO2 = ctx.createGain(); this.mixO2.gain.value = 0.45;
+      this.vib = ctx.createOscillator(); this.vib.frequency.value = 5.6 + Math.random() * 0.8;
+      this.vibDepth = ctx.createGain(); this.vibDepth.gain.value = 18;
+      this.vib.connect(this.vibDepth); this.vibDepth.connect(this.o1.detune); this.vibDepth.connect(this.o2.detune);
+      const src = ctx.createGain(); this.o1.connect(src); this.o2.connect(this.mixO2).connect(src);
+      this.sum = ctx.createGain();                    // formants d'anche double : nasal, percant
+      [[1150, 5, 1], [2450, 7, 0.8], [3700, 9, 0.45], [700, 3, 0.35]].forEach(([f, q, g]) => {
+        const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = f; bp.Q.value = q;
+        const gg = ctx.createGain(); gg.gain.value = g * 2.2; src.connect(bp).connect(gg).connect(this.sum);
+      });
+      this.nz = ctx.createBufferSource(); this.nz.buffer = s.noiseBuf; this.nz.loop = true;
+      const nf = ctx.createBiquadFilter(); nf.type = "bandpass"; nf.frequency.value = 2600; nf.Q.value = 1.2;
+      this.nzg = ctx.createGain(); this.nz.connect(nf).connect(this.nzg).connect(this.sum);
+      this.lp = ctx.createBiquadFilter(); this.lp.type = "lowpass"; this.lp.Q.value = 0.7;
+      this.vca = ctx.createGain(); this.vca.gain.value = 0;
+      this.sum.connect(this.lp).connect(this.vca).connect(s.keysPan);
+      this.setFreq(note, ch, true); this.setTimbre(s.chTimbre.get(ch) ?? 0.4, true);
+      this.vca.gain.setValueAtTime(0, t); this.vca.gain.linearRampToValueAtTime(this.level(), t + p.attack);
+      this.shape(true);
+      [this.o1, this.o2, this.vib, this.nz].forEach(o => o.start(t));
+    }
+    level() { return 0.06 + 0.5 * this.breath; }
+    shape(now) {                                      // le souffle : volume, brillance, bruit d'anche
+      const t = this.s.ctx.currentTime, b = this.breath, set = (prm, v, tc) => now ? prm.setValueAtTime(v, t) : prm.setTargetAtTime(v, t, tc);
+      set(this.lp.frequency, 1400 + b * 7000, 0.02); set(this.nzg.gain, 0.02 + b * 0.06, 0.03);
+      if (!now && !this.released) this.vca.gain.setTargetAtTime(this.level(), t, 0.025);
+    }
+    setFreq(note, ch, now) {
+      const t = this.s.ctx.currentTime, f = mtof(note), d = (this.s.chPB.get(ch) || 0) * 100, g = this.p.glide / 3;
+      for (const o of [this.o1, this.o2]) {
+        if (now) { o.frequency.value = f; o.detune.value = d; }
+        else { o.frequency.setTargetAtTime(f, t, g); o.detune.setTargetAtTime(d, t, g); }
+      }
+    }
+    glideTo(ch, note) { this.ch = ch; this.note = note; this.setFreq(note, ch, false); }
+    setBend(semis) { const t = this.s.ctx.currentTime; for (const o of [this.o1, this.o2]) o.detune.setTargetAtTime(semis * 100, t, 0.006); }
+    setTimbre(v, now) {                               // hauteur du doigt dans la case : vibrato
+      const c = 6 + v * 60;
+      if (now) this.vibDepth.gain.value = c; else this.vibDepth.gain.setTargetAtTime(c, this.s.ctx.currentTime, 0.05);
+    }
+    setPressure(v) { if (v > 0) this.gotPress = true; if (!this.gotPress) return; this.breath = v; this.shape(false); }
+    release(rel) {
+      if (this.released) return; this.released = true;
+      const t = this.s.ctx.currentTime, r = rel ?? this.p.release;
+      this.vca.gain.cancelScheduledValues(t); this.vca.gain.setTargetAtTime(0, t, r / 4);
+      [this.o1, this.o2, this.vib, this.nz].forEach(o => o.stop(t + r * 2 + 0.05));
+    }
+  }
+
   return { Engine, PRESETS, CC_MAP, PAN_NAMES };
 })();
 
@@ -1441,6 +1581,10 @@ if (Store.get("ef.pan", 0) < 1) {                    // glisse stereo sur les pa
   for (const name of [Core.DEFAULT_LAYOUT.name, Core.GROOVEBOX_LAYOUT.name]) for (const w of (layouts[name] || {}).widgets || [])
     if (w.type === "pad" && (w.channel ?? 10) === 10 && w.pan_cc === undefined && Core.PAN_CC[w.note]) w.pan_cc = Core.PAN_CC[w.note];
   Store.set("ef.layouts", layouts); Store.set("ef.pan", 1);
+}
+if (!Store.get("ef.mt", 0)) {                       // layout Muay Thai fourni une fois
+  if (!layouts[Core.MUAYTHAI_LAYOUT.name]) layouts[Core.MUAYTHAI_LAYOUT.name] = clone(Core.MUAYTHAI_LAYOUT);
+  Store.set("ef.layouts", layouts); Store.set("ef.mt", 1);
 }
 if (!Store.get("ef.gb", 0)) {                       // layout Groovebox fourni une fois
   if (!layouts[Core.GROOVEBOX_LAYOUT.name]) layouts[Core.GROOVEBOX_LAYOUT.name] = clone(Core.GROOVEBOX_LAYOUT);
@@ -1723,7 +1867,7 @@ const FIELDS = {
   steps: [["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"]],
   xy: [["cc_x", "int", "CC X"], ["cc_y", "int", "CC Y"], ["cc_z", "int", "CC pression"], ["channel", "int", "Canal"], ["z_gain", "num", "Gain pression"], ["hires", "bool", "CC 14 bits"]],
   mpe_keys: [["mode", "sel:mpe|poly", "Mode"], ["root", "int", "Note racine"], ["cell_w", "int", "Largeur case"], ["cell_h", "int", "Hauteur case"],
-    ["row_interval", "int", "Intervalle rangées"], ["ch_lo", "int", "MPE 1er canal"], ["ch_hi", "int", "MPE dernier canal"], ["channel", "int", "Canal (poly)"], ["bend_range", "int", "Bend ±"]],
+    ["row_interval", "int", "Intervalle rangées"], ["tuning", "sel:|thai7", "Accord (vide = tempéré)"], ["ch_lo", "int", "MPE 1er canal"], ["ch_hi", "int", "MPE dernier canal"], ["channel", "int", "Canal (poly)"], ["bend_range", "int", "Bend ±"]],
 };
 const TYPE_NAMES = { pad: "Pad", fader: "Fader", xy: "XY", mpe_keys: "Clavier", loop: "Boucle", steps: "Séquenceur", transport: "Transport" };
 const DEFAULTS = {
@@ -1803,7 +1947,13 @@ function renderLayouts() {
   Object.keys(layouts).forEach(n => sel.add(new Option(n, n))); sel.value = current;
   $("#l-json").value = JSON.stringify(layouts[current], null, 1);
 }
-$("#l-sel").onchange = e => { engine.panic(); current = e.target.value; selected = -1; applyLayout(false); };
+function layoutExtras() {                             // son et tempo propres au layout (ex. Muay Thai)
+  const L = layouts[current];
+  if (L.sound && Synth.PRESETS[L.sound]) { settings.preset = L.sound; synth.setPreset(L.sound); $("#s-preset").value = L.sound; }
+  if (L.bpm) { looper.setBpm(L.bpm, now()); settings.bpm = looper.bpm; $("#lp-bpm").value = looper.bpm; }
+  saveAll();
+}
+$("#l-sel").onchange = e => { engine.emitLoop(looper.stop(now()), now()); engine.panic(); synth.panic(); current = e.target.value; selected = -1; applyLayout(false); layoutExtras(); renderLoop(); };
 let dialog = null;
 function ask(action, preset) { dialog = action; $("#l-dialog").hidden = false; $("#l-name").value = preset; $("#l-name").focus(); }
 const uniq = n => { let k = n, i = 2; while (layouts[k]) k = `${n} ${i++}`; return k; };
@@ -1887,7 +2037,9 @@ $("#s-map").innerHTML = `<table class="stack"><tbody>` +
    ["Pierres 1 et 2", "micro-impacts sur béton mouillé, jamais deux fois pareils"],
    ["Drone", "nappe grave en mi, la pression ouvre le filtre"],
    ["Clavier", "voix FM : glissé = bend, hauteur dans la case = filtre, pression = FM et volume"]]
-    .concat([["Glisser sur un pad", "déplace ce son à gauche ou à droite, une frappe simple ne le bouge pas"]])
+    .concat([["Glisser sur un pad", "déplace ce son à gauche ou à droite, une frappe simple ne le bouge pas"],
+      ["Notes 46 à 51", "ching ouvert, chap fermé, glong khaek aigu, claqué, grave, gong mong"],
+      ["Son Pi chawa", "une note à la fois : un 2e doigt glisse vers sa note, lâcher revient à la première ; pression = souffle, hauteur dans la case = vibrato"]])
     .concat(Object.entries(Synth.CC_MAP).map(([cc, [, l]]) => ["CC " + cc, l]))
     .concat(Object.entries(Synth.PAN_NAMES).map(([cc, l]) => ["CC " + cc, "stéréo : " + l]))
     .map(([a, b]) => `<tr><td><b>${esc(a)}</b></td><td>${esc(b)}</td></tr>`).join("") + `</tbody></table>`;
@@ -1993,7 +2145,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
 applyLayout(false);
 setStatus("off", "Erae non connectée");
 window.EraeFold = { engine, synth, looper };
-syncSeq(); renderLoop();            // acces console pour le diagnostic
+syncSeq(); layoutExtras(); renderLoop();            // acces console pour le diagnostic
 }
 
 </script>
